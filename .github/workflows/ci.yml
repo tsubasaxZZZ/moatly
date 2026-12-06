@@ -6,10 +6,20 @@
 # your machine before opening a pull request that changes the sandbox.
 name: ci
 
+# Changes to documents only (Markdown, docs/, LICENSE) do not run this workflow.
 on:
   pull_request:
+    paths-ignore:
+      - "**/*.md"
+      - "docs/**"
+      - "LICENSE"
   push:
     branches: [main]
+    paths-ignore:
+      - "**/*.md"
+      - "docs/**"
+      - "LICENSE"
+  workflow_dispatch:
 
 permissions:
   contents: read

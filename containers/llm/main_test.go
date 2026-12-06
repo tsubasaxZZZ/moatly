@@ -62,3 +62,27 @@ func Test役割はLLM_ROLEで選び前の中継は上流の設定を要らない
 		t.Error("LLM_ROLE が無くても起動する")
 	}
 }
+
+func Test役割mcpはMCPの設定を環境変数から読みトークンのファイルは決まった場所(t *testing.T) {
+	full := map[string]string{"LLM_ROLE": "mcp", "MCP_NAME": "docs", "MCP_UPSTREAM": "https://mcp.example:443",
+		"MCP_HOST_HEADER": "mcp.example", "MCP_PATH": "/mcp"}
+	r, err := roleFromEnv(env(full))
+	want := MCPConfig{Name: "docs", Upstream: "https://mcp.example:443", HostHeader: "mcp.example", Path: "/mcp", TokenFile: "/run/secrets/mcp/token"}
+	if err != nil || r.front || r.mcp == nil || *r.mcp != want {
+		t.Fatalf("mcp: %+v, %v", r, err)
+	}
+	for k := range full {
+		if k == "LLM_ROLE" {
+			continue
+		}
+		m := map[string]string{}
+		for k2, v := range full {
+			if k2 != k {
+				m[k2] = v
+			}
+		}
+		if _, err := roleFromEnv(env(m)); err == nil {
+			t.Errorf("%s が無くても起動する", k)
+		}
+	}
+}

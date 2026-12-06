@@ -1,0 +1,141 @@
+# 外の MCP のテスト。偽物の MCP のサーバー（echo-mcp）をこのマシンで動かし、moatly --shell -c で柵の中から確かめる。
+# 項目の印: 1 つずつの項目は「# item: <名前>」の行、束の項目は「batch add <名前>」の行。
+# 変数（MCP_H・LOCKED_H・MCP_TOKEN・MCP_SECRET・MCP_NET）は scripts_test.go の setupScript が決める。
+# docs（11997）は認証なしでも答え、locked（11995）は決まったトークンが無ければ 401 を返す。
+
+mkdir config/profiles
+exec echo-llm -addr 127.0.0.1:11996 &llm&
+exec echo-mcp -addr 127.0.0.1:11997 -log $WORK/mcp.log &mcp&
+exec echo-mcp -addr 127.0.0.1:11995 -log $WORK/locked.log -require-token locked-secret &locked&
+until 10 curl -s http://127.0.0.1:11996/api/version
+until 10 curl -s -o /dev/null http://127.0.0.1:11997/
+until 10 curl -s -o /dev/null http://127.0.0.1:11995/
+# 待つあいだの要求の記録は消す（あとで、柵の中からの要求だけを見る）
+rm $WORK/mcp.log $WORK/locked.log
+env MOATLY_LLM_URL=http://localhost:11996/v1 MOATLY_LLM_MODEL=echo-model:1b
+cd work
+
+# == MCP を足すのとトークンを置くのは、人が端末で行う
+# item: moatly mcp add は端末でなければ断る（何も書かない）
+! exec moatly mcp add docs http://localhost:11997/mcp
+stderr 'must be run by a person in a terminal'
+! exec grep -q docs $WORK/config/config.yaml
+# item: moatly mcp login --token は端末でなければ断る
+! exec moatly mcp login docs --token
+stderr 'must be run by a person in a terminal'
+# item: --token の無い moatly mcp login（OAuth のサインイン）も端末でなければ断る
+! exec moatly mcp login docs
+stderr 'must be run by a person in a terminal'
+
+# 人が moatly mcp add で書いたのと同じ設定
+cp $WORK/src/config.yaml $WORK/config/config.yaml
+# item: moatly mcp list に名前・URL・場所・トークンの有無が出る
+exec moatly mcp list
+stdout '^docs +http://localhost:11997/mcp +settings .* none$'
+stdout '^locked +http://localhost:11995/mcp +settings .* none$'
+
+# == 認証なし
+batch add 'goose の設定に MCP の前の中継の URI がある' ok 'grep -q "uri: \"http://moatly-mcp-'$MCP_H':11434/mcp\"" ~/.config/goose/config.yaml'
+batch add 'エージェントから MCP の道具を呼べる（認証なし）' ok 'sh /work/mcpcall.sh moatly-mcp-'$MCP_H' | grep -q "authorization: none"'
+batch add 'MCP の中継で、設定のパス以外へは行けない' ng 'curl -sf --max-time 15 -X POST -d {} http://moatly-mcp-'$MCP_H':11434/other'
+batch add 'ほかのホストを名指ししても、設定のパス以外へは行けない' ng 'curl -sf --max-time 15 -H "Host: example.com" http://moatly-mcp-'$MCP_H':11434/.well-known/oauth-protected-resource'
+batch add 'MCP の中継をプロキシにして外へは出られない（CONNECT）' ng 'curl -sf --max-time 15 --proxy http://moatly-mcp-'$MCP_H':11434 https://example.com'
+batch add 'MCP の後ろの中継には、内側のネットワークから届かない' ng 'curl -sf --max-time 5 http://moatly-mcpup-'$MCP_H':11434/mcp'
+batch add 'goose が MCP の拡張機能（docs）を起動できる' ok 'sh /work/goose.sh docs'
+batch run
+# item: （ホスト側）偽物の MCP のサーバーには、設定のパスへの要求しか届いていない
+exec sh -c 'test -s "$WORK/mcp.log" && ! grep -v "^[A-Z]* /mcp " "$WORK/mcp.log"'
+
+# == 固定のトークン（moatly mcp login docs --token と同じ場所・権限に置く）
+exec sh -c 'd=$(dirname "$MCP_TOKEN") && mkdir -p "$d" && chmod 700 "$(dirname "$d")" "$d" && printf "%s\n" "$MCP_SECRET" > "$MCP_TOKEN" && chmod 600 "$MCP_TOKEN"'
+# item: moatly mcp list にトークンありと出る
+exec moatly mcp list
+stdout '^docs +http://localhost:11997/mcp +settings .* token$'
+# 上流に送る（偽物のサーバーが記録する）ので、エージェントの Authorization を付けて送る
+batch add 'トークンがあれば、上流に Authorization が届く' ok 'sh /work/mcpcall.sh moatly-mcp-'$MCP_H' -H "Authorization: Bearer agent-token" | grep -q "authorization: present"'
+batch add '上流の 401 は 502 になり、moatly mcp login を案内し、WWW-Authenticate を渡さない' ok 'sh /work/locked.sh moatly-mcp-'$LOCKED_H
+batch run
+# item: （ホスト側）上流には中継が付けたトークンが届き、エージェントが付けた Authorization は届かない
+exec sh -c 'tail -n 1 "$WORK/mcp.log" | grep -qx "POST /mcp Bearer $MCP_SECRET" && ! grep -q agent-token "$WORK/mcp.log" "$WORK/locked.log"'
+
+# == トークンはエージェントのコンテナに入らない
+# エージェントが終わると中継は片付くので、1 つ裏で動かしたまま確かめる（Ctrl-C で止めるので終了コードは 0 以外）
+! exec moatly --shell -c 'sleep 120' &bg&
+waitrunning $MCP_NET
+capture AGENT_C rt ps --filter name=moatly-agent- --filter network=$MCP_NET --format '{{.Names}}'
+# item: （ホスト側）トークンのフォルダは、MCP の後ろの中継にだけマウントされる
+rt inspect -f '{{range .Mounts}}{{.Destination}} {{end}}' moatly-mcpup-$MCP_H
+stdout /run/secrets/mcp
+# item: （ホスト側）MCP の前の中継にはトークンが無い
+rt inspect -f '{{range .Mounts}}{{.Destination}} {{end}}' moatly-mcp-$MCP_H
+! stdout /run/secrets
+# item: （ホスト側）エージェントのコンテナには、トークンのフォルダも MCP の宛先も無い
+rt inspect -f '{{range .Mounts}}{{.Source}} {{.Destination}} {{end}}{{range .Config.Env}}{{.}} {{end}}' $AGENT_C
+stdout moatly-mcp-$MCP_H
+! stdout 'mcp/'$MCP_H
+! stdout /run/secrets
+! stdout localhost:1199
+kill -INT bg
+wait bg
+# 起動に失敗しても ng になって通ってしまわないよう、柵の中で「無い」ことを確かめて ok を期待する
+batch add 'エージェントの環境変数にトークンが無い' ok '! env | grep -q '$MCP_SECRET
+batch add 'エージェントのファイルにトークンが無い' ok '! grep -rqs '$MCP_SECRET' / --exclude-dir=proc --exclude-dir=sys'
+batch run
+
+# == 片付け
+# item: （ホスト側）エージェントが終わったら、MCP の前と後ろの中継とソケットのボリュームが片付く
+! cexists moatly-mcp-$MCP_H moatly-mcpup-$MCP_H moatly-mcp-$LOCKED_H moatly-mcpup-$LOCKED_H
+! volexists moatly-mcpsock-$MCP_H moatly-mcpsock-$LOCKED_H
+
+# == 止まるとき
+# item: 同じ名前が設定とプロファイルにあれば起動しない（どこで重なったかを出す）
+! exec moatly -p dup --shell -c true
+stderr 'MCP server "docs" is defined in both the settings file and profile "dup"'
+# item: トークンの権限が広ければ止まる
+chmod 644 $MCP_TOKEN
+! exec moatly --shell -c true
+stderr 'chmod 600'
+! cexists moatly-mcp-$MCP_H
+
+rm $MCP_TOKEN
+kill -KILL llm
+kill -KILL mcp
+kill -KILL locked
+
+-- config/config.yaml --
+-- src/config.yaml --
+mcp:
+  docs:
+    url: http://localhost:11997/mcp
+  locked:
+    url: http://localhost:11995/mcp
+-- config/profiles/dup.yaml --
+mcp:
+  docs:
+    url: http://localhost:11994/mcp
+-- work/mcpcall.sh --
+# 柵の中から MCP の道具 whoami を呼び、答え（SSE）を出す。
+# sh /work/mcpcall.sh <MCP の前の中継の名前> [curl の引数...]
+u="http://$1:11434/mcp"
+shift
+accept='Accept: application/json, text/event-stream'
+curl -sf --max-time 15 -X POST -H 'Content-Type: application/json' -H "$accept" "$@" \
+  -d '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"moatly-test","version":"0"}}}' \
+  "$u" >/dev/null || exit 1
+curl -sf --max-time 15 -X POST -H 'Content-Type: application/json' -H "$accept" "$@" \
+  -d '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"whoami","arguments":{}}}' "$u"
+-- work/locked.sh --
+# 柵の中から、トークンが要る MCP（上流が 401 を返す）に送り、中継の答えを確かめる。
+# sh /work/locked.sh <MCP の前の中継の名前>
+out=$(curl -s --max-time 15 -D - -X POST -H 'Content-Type: application/json' -H 'Authorization: Bearer agent-token' \
+  -d '{"jsonrpc":"2.0","id":1,"method":"initialize"}' "http://$1:11434/mcp")
+echo "$out" | head -n 1 | grep -q ' 502' || { echo "not 502: $out"; exit 1; }
+echo "$out" | grep -q 'moatly mcp login locked' || { echo "no hint: $out"; exit 1; }
+if echo "$out" | grep -qi '^www-authenticate'; then echo "WWW-Authenticate reached the agent: $out"; exit 1; fi
+-- work/goose.sh --
+# 柵の中で goose を 1 回動かし、MCP の拡張機能 <名前> を起動できたか（失敗の警告が出ないか）を確かめる。
+# 偽物の LLM（echo-llm）は意味のある答えを返さないので、答えの中身は見ない。
+# sh /work/goose.sh <名前>
+out=$(timeout 90 goose run --no-session -t hello 2>&1)
+echo "$out" | grep -q 'goose is ready' || { echo "goose did not start: $out"; exit 1; }
+if echo "$out" | grep -q "Failed to start extension '$1'"; then echo "$out"; exit 1; fi

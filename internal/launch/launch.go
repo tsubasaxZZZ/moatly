@@ -1,12 +1,14 @@
 package launch
 
 import (
+	"context"
 	"crypto/rand"
 	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
 	"io/fs"
+	"net/http"
 	"os"
 	"path/filepath"
 	"slices"
@@ -46,6 +48,10 @@ type Host struct {
 	Preflight func() error
 	// Now は今の時刻（イメージを最後に使った日の記録と片付けに使う）。nil なら time.Now
 	Now func() time.Time
+	// HTTP は、MCP の OAuth のトークンを更新するのに使う（nil なら http.DefaultClient）
+	HTTP *http.Client
+	// RenewEvery は、エージェントが動いているあいだ、MCP のアクセストークンの期限を見る間隔（0 なら 5 秒）
+	RenewEvery time.Duration
 }
 
 func (h Host) now() time.Time {
@@ -132,7 +138,16 @@ func Run(opts Options, h Host) error {
 	if err != nil {
 		return err
 	}
-	launch, err := def.Build(agent.LLM{Mode: relay.Mode, BaseURL: agent.RelayURL, Model: r.LLM.Model, Context: r.LLM.Context})
+	// 外の MCP は、エージェントから前の中継の名前で届く（トークンは後ろの中継だけが持つ）
+	mcps := make([]MCPRelay, len(r.MCP))
+	agentMCP := make([]agent.MCP, len(r.MCP))
+	mcpNames := make([]string, len(r.MCP))
+	for i, m := range r.MCP {
+		mcps[i] = MCPRelayFor(m, found.Runtime.HostName())
+		agentMCP[i] = agent.MCP{Name: m.Name, URI: mcps[i].URI()}
+		mcpNames[i] = MCPContainer(mcps[i].Hash())
+	}
+	launch, err := def.Build(agent.LLM{Mode: relay.Mode, BaseURL: agent.RelayURL, Model: r.LLM.Model, Context: r.LLM.Context, MCP: agentMCP})
 	if err != nil {
 		return err
 	}
@@ -148,7 +163,7 @@ func Run(opts Options, h Host) error {
 	rootless := localRootless(found, eng)
 	e := Ensurer{RT: found.Runtime, Eng: eng, Cmd: found.Name, Defs: h.Defs, Stderr: h.Stderr, Alive: leaseAlive(stateDir), Store: StoreID(stateDir)}
 	// 内側のネットワークと proxy は、宛先の組み合わせごとに分ける（ほかの起動の宛先が混ざらない）
-	set := SetHash(r.Egress, relay.Hash())
+	set := SetHash(r.Egress, relay.Hash(), mcpHashes(mcps)...)
 	internalNet := InternalNetwork(set)
 	spec.Networks = []string{internalNet}
 	hashes := map[string]string{}
@@ -169,6 +184,17 @@ func Run(opts Options, h Host) error {
 	if err != nil {
 		return err
 	}
+	mcpServices := make([]mcpService, len(mcps))
+	for i, m := range mcps {
+		tokenMount, err := mcpToken(stateDir, m)
+		if err != nil {
+			return err
+		}
+		mcpServices[i] = mcpService{relay: m, token: tokenMount}
+	}
+	// サインイン済みの MCP は、中継が読む前に、期限の半分を過ぎたアクセストークンを更新しておく
+	renewer := newMCPRenewer(h.HTTP, stateDir, mcps, h.Stderr)
+	renewer.renew(context.Background(), h.now())
 
 	// ネットワーク・proxy・llm を作る・消すのは、ロックの中で順番に行う。
 	// リースは、エージェントが動き出す前から終わるまで、この組み合わせをほかの moatly の片付けから守る
@@ -186,7 +212,7 @@ func Run(opts Options, h Host) error {
 	if _, derr := e.Down(set, LiveLeases(stateDir), false); derr != nil {
 		warnCleanup(h.Stderr, derr)
 	}
-	err = e.prepareSet(set, r, relay, hashes, keyMount, rootless)
+	err = e.prepareSet(set, r, relay, hashes, keyMount, rootless, mcpServices)
 	if err == nil && isProfileImage(agentImage) {
 		// イメージを最後に使った日（片付けの判断に使う）。書けなくても起動は止めない
 		_ = RecordImageUse(stateDir, agentImage, h.now())
@@ -209,7 +235,7 @@ func Run(opts Options, h Host) error {
 		User:    AgentUser,
 		KeepID:  rootless,
 		Command: command(opts, launch),
-		Env:     AgentEnv(launch),
+		Env:     AgentEnv(launch, mcpNames...),
 		TTY:     h.TTY,
 		// moatly が消えても動き続けるコンテナ（置き去り）を、リースで見分けるため
 		Labels: map[string]string{LeaseLabel: lease.Name(), StoreLabel: e.Store},
@@ -217,7 +243,10 @@ func Run(opts Options, h Host) error {
 	if err != nil {
 		return err
 	}
+	// エージェントが動いているあいだも、期限の半分で更新する
+	stopRenew := renewer.watch(h.RenewEvery, h.now)
 	code, err := h.Exec(found.Path, args)
+	stopRenew()
 	lease.Release()
 	e.cleanUp(stateDir, set, h.now(), h.Stderr)
 	if err != nil {
@@ -256,7 +285,7 @@ func warnCleanup(stderr io.Writer, err error) {
 // 中継は前と後ろの 2 つのコンテナで、同じイメージ（LLM_ROLE で役割を選ぶ）を上流ごとの名前付きボリュームの unix ソケットでつなぐ。
 //   - 後ろ（moatly-llmup-<hash>）: 宛先・model・キーを持ち、ソケットだけで待ち受ける。LLM に届くネットワークで動く（relayBackRequest）
 //   - 前（moatly-llm-<hash>）: 内側のネットワークで :11434 を受け、ソケットへ流すだけ。キー・宛先・外への経路を持たない
-func (e Ensurer) prepareSet(set string, r config.Resolved, relay Relay, hashes map[string]string, keyMount sandbox.Mount, rootless bool) error {
+func (e Ensurer) prepareSet(set string, r config.Resolved, relay Relay, hashes map[string]string, keyMount sandbox.Mount, rootless bool, mcps []mcpService) error {
 	internalNet := InternalNetwork(set)
 	relayName := RelayContainer(relay.Hash())
 	subnet, err := e.Networks(internalNet)
@@ -281,22 +310,44 @@ func (e Ensurer) prepareSet(set string, r config.Resolved, relay Relay, hashes m
 	if _, err := e.Service(back, hashes["llm"]); err != nil {
 		return err
 	}
+	// エージェントからは、どの中継も別名 moatly-llm で届く（1 つの内側のネットワークにつながる中継は 1 つ）
+	if err := e.front(relayName, RelayName, RelaySocketVolume(relay.Hash()), internalNet, hashes["llm"]); err != nil {
+		return err
+	}
+	// 外の MCP は URL ごとに、同じ形の前と後ろの中継を用意する（後ろの中継がトークンを付ける）
+	for _, m := range mcps {
+		back := mcpBackRequest(m.relay, rootless)
+		back.Mounts = []sandbox.Mount{m.token}
+		if _, err := e.Service(back, hashes["llm"]); err != nil {
+			return err
+		}
+		name := MCPContainer(m.relay.Hash())
+		// エージェントからは、前の中継の名前（goose の設定の URI に書く）で届く
+		if err := e.front(name, name, MCPSocketVolume(m.relay.Hash()), internalNet, hashes["llm"]); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// front は、前の中継 name（ソケットのボリューム volume へ流すだけ）を用意し、内側のネットワーク internalNet に別名 alias でつなぐ。
+// 外への経路を持たないよう、内側のネットワークだけにつなぐ（ほかの組み合わせのものは connect でつなぐ）。
+func (e Ensurer) front(name, alias, volume, internalNet, imageHash string) error {
 	front := runtime.ServiceRequest{
-		Name: relayName, Image: RelayImage,
-		// 外への経路を持たないよう、内側のネットワークだけにつなぐ（ほかの組み合わせのものは connect でつなぐ）
+		Name: name, Image: RelayImage,
 		Networks: []string{internalNet},
-		Aliases:  map[string]string{internalNet: RelayName},
+		Aliases:  map[string]string{internalNet: alias},
 		Env:      map[string]string{"LLM_ROLE": "front"},
-		Volumes:  []runtime.Volume{{Name: RelaySocketVolume(relay.Hash()), Target: relaySocketDir}},
+		Volumes:  []runtime.Volume{{Name: volume, Target: relaySocketDir}},
 	}
 	// 作り直す前に、今つながっている内側のネットワークを覚えておく（作り直したらそこにつなぎ直す）
-	before, _ := e.ContainerNetworks(relayName) // 無ければ空
+	before, _ := e.ContainerNetworks(name) // 無ければ空
 	// 前の中継は、最初に作った組み合わせの内側のネットワークにつながる。ほかの組み合わせで起動したときに作り直さないよう、
 	// ハッシュはネットワークを決まった名前に置き換えて作る
 	hashFront := front
 	hashFront.Networks = []string{frontHashNetwork}
-	hashFront.Aliases = map[string]string{frontHashNetwork: RelayName}
-	recreated, err := e.service(front, hashFront, hashes["llm"])
+	hashFront.Aliases = map[string]string{frontHashNetwork: alias}
+	recreated, err := e.service(front, hashFront, imageHash)
 	if err != nil {
 		return err
 	}
@@ -309,11 +360,7 @@ func (e Ensurer) prepareSet(set string, r config.Resolved, relay Relay, hashes m
 			}
 		}
 	}
-	// エージェントからは、どの中継も別名 moatly-llm で届く（1 つの内側のネットワークにつながる中継は 1 つ）
-	if err := e.Connect(relayName, RelayName, want...); err != nil {
-		return err
-	}
-	return nil
+	return e.Connect(name, alias, want...)
 }
 
 // runtimeName は、設定の runtime を Finder に渡す名前に直す（auto は空＝探す）。
@@ -417,7 +464,7 @@ func llmKey(stateDir string) (sandbox.Mount, error) {
 }
 
 // reservedAgentNames は、moatly のサブコマンドと同じなのでエージェントの名前に使えない名前。
-var reservedAgentNames = []string{"doctor", "down", "login", "logout", "config"}
+var reservedAgentNames = []string{"doctor", "down", "login", "logout", "config", "mcp"}
 
 // LoadAgent は名前でエージェントの定義を読む。サブコマンドと同じ名前は拒む（moatly doctor などはサブコマンドが先に取るため）。
 func LoadAgent(userDir, name string) (agent.Definition, error) {
@@ -443,14 +490,20 @@ func localRootless(found runtime.Found, eng Engine) bool {
 //     ブリッジ（moatly-egress）は利用者ごとの rootless-netns を通り、ホストの 127.0.0.1 で待ち受ける LLM に届かないため
 //   - それ以外（Mac の Podman machine・Docker・外の LLM）: moatly-egress。Mac ではこれでホストの LLM に届く
 func relayBackRequest(relay Relay, rootless bool) runtime.ServiceRequest {
+	return backRequest(RelayBackContainer(relay.Hash()), RelaySocketVolume(relay.Hash()), withEnv(relay.Env(), "LLM_ROLE", "back"), relay.HostAccess, rootless)
+}
+
+// backRequest は、後ろの中継（LLM・外の MCP）の要求。name のコンテナが、ソケットのボリューム volume を書き込み可でマウントし、
+// env を受け取る。ネットワークは relayBackRequest の説明のとおり。
+func backRequest(name, volume string, env map[string]string, hostAccess, rootless bool) runtime.ServiceRequest {
 	req := runtime.ServiceRequest{
-		Name: RelayBackContainer(relay.Hash()), Image: RelayImage,
+		Name: name, Image: RelayImage,
 		Networks:   []string{NetworkEgress},
-		Env:        withEnv(relay.Env(), "LLM_ROLE", "back"),
-		HostAccess: relay.HostAccess,
-		Volumes:    []runtime.Volume{{Name: RelaySocketVolume(relay.Hash()), Target: relaySocketDir, Writable: true}},
+		Env:        env,
+		HostAccess: hostAccess,
+		Volumes:    []runtime.Volume{{Name: volume, Target: relaySocketDir, Writable: true}},
 	}
-	if relay.HostAccess && rootless {
+	if hostAccess && rootless {
 		req.Networks, req.HostLoopback = nil, true
 	}
 	return req

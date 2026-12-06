@@ -29,6 +29,7 @@ type Resolved struct {
 	Containerfiles []string // イメージに重ねる Containerfile の絶対パス（プロファイルの順）
 	State          []string // ツールが書く場所（/home/agent からの相対パス。プロファイルの順で重複なし）
 	LLM            LLMEndpoint
+	MCP            []ResolvedMCP // 使う外の MCP（名前の順）
 }
 
 // LLMEndpoint はエージェントがつなぐ LLM。宛先は承認済み（このマシンか、remote_approved と一致）。
@@ -54,6 +55,9 @@ func Resolve(cfg Config, flags Flags, profiles ProfileSource) (Resolved, error) 
 		return Resolved{}, fmt.Errorf("%w: %s", ErrRemoteNotApproved, cfg.LLM.URL)
 	}
 	r.LLM = LLMEndpoint{Endpoint: ep, URL: cfg.LLM.URL, Model: cfg.LLM.Model, Context: cfg.LLM.Context}
+	if err := r.addMCP(cfg.MCP, ""); err != nil {
+		return Resolved{}, err
+	}
 	for _, name := range append(append([]string{}, cfg.Profiles...), flags.Profiles...) {
 		if slices.Contains(r.Profiles, name) {
 			continue
@@ -75,7 +79,11 @@ func Resolve(cfg Config, flags Flags, profiles ProfileSource) (Resolved, error) 
 		if err := r.addTools(p); err != nil {
 			return Resolved{}, fmt.Errorf("profile %q: %w", name, err)
 		}
+		if err := r.addMCP(p.MCP, name); err != nil {
+			return Resolved{}, err
+		}
 	}
+	slices.SortFunc(r.MCP, func(a, b ResolvedMCP) int { return strings.Compare(a.Name, b.Name) })
 	slices.Sort(r.Packages)
 	r.Packages = slices.Compact(r.Packages)
 	return r, nil
@@ -119,6 +127,8 @@ type Profile struct {
 	Tools         []Tool   `yaml:"tools"`         // 版を固定したバイナリ
 	Containerfile string   `yaml:"containerfile"` // 逃げ道: イメージに重ねる Containerfile
 	State         []string `yaml:"state"`         // ツールが書く場所（/home/agent からの相対パス）
+	// MCP は、このプロファイルを有効にしたときに使う外の MCP のサーバー（名前 → URL）
+	MCP map[string]MCPServer `yaml:"mcp,omitempty"`
 }
 
 // ProfileSource はプロファイルを名前で探す。

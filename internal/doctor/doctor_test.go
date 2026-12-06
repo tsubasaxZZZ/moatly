@@ -46,12 +46,20 @@ package doctor
 //   profiles
 //   [x] 有効なものが無ければ skip "none enabled"
 //   [x] 有効なものの名前と、宛先・ツールの数
+//   mcp
+//   [x] 使う MCP が無ければ skip "none"
+//   [x] 使う MCP の名前とトークンの有無を出す（中身は読まない）
+//   [x] トークンの権限が広ければ fail（chmod 600、または moatly mcp login <名前> --token。needs_human）
+//   [x] 設定に問題があれば skip
+//   [x] サインイン済み（OAuth）なら oauth と期限の目安（W42）
+//   [x] サインインの状態のファイルの権限が広ければ fail（chmod 600、または moatly mcp login <名前>。needs_human）
+//   [x] 期限が切れてリフレッシュトークンも無ければ fail（moatly mcp login <名前>。needs_human）
 //   images
 //   [x] 今の定義で作られていれば ok
 //   [x] 無ければ skip "not built yet (...)"、古ければ skip "out of date (...)"
 //   [x] ランタイムにつながらなければ skip
 //   全体
-//   [x] 8 つを決まった順で返す
+//   [x] 9 つを決まった順で返す（2026-12-07 に mcp を足した）
 //   [x] fail が 1 つでもあれば ok は false
 //   [x] ランタイムには、読むだけの命令しか送らない（作る・消す・起動しない）
 //   出力
@@ -66,8 +74,10 @@ import (
 	"strings"
 	"testing"
 	"testing/fstest"
+	"time"
 
 	"github.com/tsubasaxZZZ/moatly/internal/launch"
+	"github.com/tsubasaxZZZ/moatly/internal/mcpauth"
 	"github.com/tsubasaxZZZ/moatly/internal/runtime"
 )
 
@@ -707,12 +717,12 @@ func TestRun_ランタイムには読むだけの命令しか送らない(t *tes
 	}
 }
 
-func TestRun_8つを決まった順で返す(t *testing.T) {
+func TestRun_9つを決まった順で返す(t *testing.T) {
 	var ids []string
 	for _, c := range Run(newWorld(t).host()).Checks {
 		ids = append(ids, c.ID)
 	}
-	want := "config runtime machine llm model api_key profiles images"
+	want := "config runtime machine llm model api_key profiles mcp images"
 	if strings.Join(ids, " ") != want {
 		t.Errorf("ids = %v, want %s", ids, want)
 	}
@@ -727,5 +737,106 @@ func TestRun_llmのURLの形が違えばconfigだけfailで二重に数えない
 	}
 	if c := check(t, r, "llm"); c.Status != Skip {
 		t.Errorf("llm = %+v", c)
+	}
+}
+
+func TestRun_使うMCPが無ければmcpはskip(t *testing.T) {
+	if c := check(t, Run(newWorld(t).host()), "mcp"); c.Status != Skip || c.Detail != "none" {
+		t.Errorf("mcp = %+v", c)
+	}
+}
+
+// writeMCPToken は、url のトークンのファイルを mode で置く。
+func (w *world) writeMCPToken(t *testing.T, url string, mode os.FileMode) string {
+	t.Helper()
+	p := launch.MCPTokenPath(filepath.Join(w.home, ".local", "share", "moatly"), url)
+	if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(p, []byte("secret-token"), mode); err != nil {
+		t.Fatal(err)
+	}
+	return p
+}
+
+func TestRun_mcpは使うMCPの名前とトークンの有無を出す(t *testing.T) {
+	w := newWorld(t)
+	w.writeConfig(t, "mcp:\n  docs:\n    url: https://mcp.example/mcp\n  local:\n    url: http://localhost:11997/mcp\n")
+	w.writeMCPToken(t, "https://mcp.example/mcp", 0o600)
+	c := check(t, Run(w.host()), "mcp")
+	if c.Status != OK || c.Detail != "docs (token), local (no token)" {
+		t.Errorf("mcp = %+v", c)
+	}
+}
+
+func TestRun_MCPのトークンの権限が広ければmcpはfail(t *testing.T) {
+	w := newWorld(t)
+	w.writeConfig(t, "mcp:\n  docs:\n    url: https://mcp.example/mcp\n")
+	p := w.writeMCPToken(t, "https://mcp.example/mcp", 0o644)
+	c := check(t, Run(w.host()), "mcp")
+	if c.Status != Fail || !strings.Contains(c.Detail, "docs") || c.Fix != "chmod 600 "+p+", or save it again with moatly mcp login docs --token" || !c.NeedsHuman {
+		t.Errorf("mcp = %+v", c)
+	}
+}
+
+func TestRun_設定に問題があればmcpはskip(t *testing.T) {
+	w := newWorld(t)
+	w.writeConfig(t, "profiles: [nosuch]\n")
+	if c := check(t, Run(w.host()), "mcp"); c.Status != Skip || !strings.Contains(c.Detail, "config") {
+		t.Errorf("mcp = %+v", c)
+	}
+}
+
+// signIn は、url にサインイン済みの状態（期限 expires）を置く（moatly mcp login と同じ場所）。renewable ならリフレッシュトークンあり。
+func (w *world) signIn(t *testing.T, url string, expires time.Time, renewable bool) mcpauth.Store {
+	t.Helper()
+	s := launch.MCPOAuthStore(filepath.Join(w.home, ".local", "share", "moatly"), url)
+	st := mcpauth.State{URL: url, IssuedAt: expires.Add(-time.Hour), ExpiresAt: expires}
+	if renewable {
+		st.RefreshToken = "rt"
+	}
+	if err := s.Save(st); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.WriteAccessToken("at"); err != nil {
+		t.Fatal(err)
+	}
+	return s
+}
+
+var doctorNow = time.Date(2026, 12, 7, 12, 0, 0, 0, time.UTC)
+
+func TestRun_mcpはサインイン済みならoauthと期限の目安を出す(t *testing.T) {
+	w := newWorld(t)
+	w.writeConfig(t, "mcp:\n  docs:\n    url: https://mcp.example/mcp\n")
+	w.signIn(t, "https://mcp.example/mcp", doctorNow.Add(42*time.Minute), true)
+	h := w.host()
+	h.Now = func() time.Time { return doctorNow }
+	c := check(t, Run(h), "mcp")
+	if c.Status != OK || c.Detail != "docs (oauth, access token expires in 42m)" {
+		t.Errorf("mcp = %+v", c)
+	}
+}
+
+func TestRun_サインインの状態のファイルの権限が広ければmcpはfail(t *testing.T) {
+	w := newWorld(t)
+	w.writeConfig(t, "mcp:\n  docs:\n    url: https://mcp.example/mcp\n")
+	s := w.signIn(t, "https://mcp.example/mcp", doctorNow.Add(time.Hour), true)
+	os.Chmod(s.StateFile(), 0o644)
+	c := check(t, Run(w.host()), "mcp")
+	if c.Status != Fail || c.Fix != "chmod 600 "+s.StateFile()+", or sign in again with moatly mcp login docs" || !c.NeedsHuman {
+		t.Errorf("mcp = %+v", c)
+	}
+}
+
+func TestRun_サインインの期限が切れ更新できなければmcpはfail(t *testing.T) {
+	w := newWorld(t)
+	w.writeConfig(t, "mcp:\n  docs:\n    url: https://mcp.example/mcp\n")
+	w.signIn(t, "https://mcp.example/mcp", doctorNow.Add(-time.Minute), false)
+	h := w.host()
+	h.Now = func() time.Time { return doctorNow }
+	c := check(t, Run(h), "mcp")
+	if c.Status != Fail || !strings.Contains(c.Detail, "sign-in expired") || c.Fix != "a person signs in again: moatly mcp login docs" || !c.NeedsHuman {
+		t.Errorf("mcp = %+v", c)
 	}
 }

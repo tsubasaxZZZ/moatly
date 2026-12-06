@@ -13,6 +13,10 @@ import (
 // （internal/launch の KeyDirTarget）。フォルダごとなので、キーを置き直しても次の要求から新しいキーを読む。
 const KeyFile = "/run/secrets/llm/key"
 
+// TokenFile は、MCP のトークンの場所（LLM_ROLE=mcp だけ）。moatly は <data>/mcp/<URL のハッシュ>/ を
+// /run/secrets/mcp に読み取り専用でマウントする（internal/launch の MCPTokenTarget）。要求のたびに読む。
+const TokenFile = "/run/secrets/mcp/token"
+
 // SocketFile は、前と後ろの中継をつなぐソケット。moatly は、このフォルダに上流ごとの名前付きボリュームをマウントする
 // （後ろは書き込み可、前は読み取り専用。internal/launch の relaySocketDir と同じ場所）。
 const SocketFile = "/run/moatly-llm/llm.sock"
@@ -52,6 +56,32 @@ func configFromEnv(lookup func(string) (string, bool)) (Config, error) {
 	return cfg, nil
 }
 
+// mcpConfigFromEnv は、MCP の後ろの中継の設定を環境変数から作る。
+//
+//	MCP_NAME         moatly の設定での名前（401 のときの案内に使う）
+//	MCP_UPSTREAM     宛先の scheme://host:port
+//	MCP_HOST_HEADER  宛先に送る Host ヘッダー
+//	MCP_PATH         通すパス（設定の URL のパス）
+func mcpConfigFromEnv(lookup func(string) (string, bool)) (MCPConfig, error) {
+	cfg := MCPConfig{TokenFile: TokenFile}
+	for _, f := range []struct {
+		name string
+		to   *string
+	}{
+		{"MCP_NAME", &cfg.Name},
+		{"MCP_UPSTREAM", &cfg.Upstream},
+		{"MCP_HOST_HEADER", &cfg.HostHeader},
+		{"MCP_PATH", &cfg.Path},
+	} {
+		v, ok := lookup(f.name)
+		if !ok || v == "" {
+			return MCPConfig{}, fmt.Errorf("%s is not set", f.name)
+		}
+		*f.to = v
+	}
+	return cfg, nil
+}
+
 func main() {
 	r, err := roleFromEnv(os.LookupEnv)
 	if err != nil {
@@ -65,8 +95,10 @@ func main() {
 		log.Printf("moatly-llm: forwarding :11434 to %s", SocketFile)
 		log.Fatal(Forward(l, SocketFile, socketWait))
 	}
-	h, err := NewHandler(r.cfg)
-	if err != nil {
+	var h http.Handler
+	if r.mcp != nil {
+		h = NewMCPHandler(*r.mcp)
+	} else if h, err = NewHandler(r.cfg); err != nil {
 		log.Fatalf("moatly-llm: %v", err)
 	}
 	l, err := ListenSocket(SocketFile)
@@ -74,7 +106,11 @@ func main() {
 		log.Fatalf("moatly-llm: %v", err)
 	}
 	srv := &http.Server{Handler: h, ReadHeaderTimeout: 30 * time.Second}
-	log.Printf("moatly-llm: relaying %s to %s (%s, model %s)", SocketFile, r.cfg.Upstream, r.cfg.Mode, r.cfg.Model)
+	if r.mcp != nil {
+		log.Printf("moatly-llm: relaying %s to the MCP server %s (%s%s)", SocketFile, r.mcp.Name, r.mcp.Upstream, r.mcp.Path)
+	} else {
+		log.Printf("moatly-llm: relaying %s to %s (%s, model %s)", SocketFile, r.cfg.Upstream, r.cfg.Mode, r.cfg.Model)
+	}
 	log.Fatal(srv.Serve(l))
 }
 
@@ -82,9 +118,12 @@ func main() {
 //
 //	LLM_ROLE=front  前の中継。エージェントの内側のネットワークで :11434 を受け、ソケットへ流すだけ（キー・宛先を持たない）
 //	LLM_ROLE=back   後ろの中継。ソケットだけで待ち受け、許すパス・model の固定・キーの付け替えをして LLM へ送る
+//	LLM_ROLE=mcp    外の MCP の後ろの中継。ソケットだけで待ち受け、設定の URL のパスだけを通し、トークンを付け替えて MCP のサーバーへ送る
+//	                （前の中継は LLM と同じ front。ソケットのボリュームを MCP の URL ごとに分ける）
 type role struct {
 	front bool
 	cfg   Config
+	mcp   *MCPConfig // LLM_ROLE=mcp のときだけ
 }
 
 // roleFromEnv は、LLM_ROLE から役割を決める（後ろなら configFromEnv の設定も読む）。
@@ -95,7 +134,10 @@ func roleFromEnv(lookup func(string) (string, bool)) (role, error) {
 	case "back":
 		cfg, err := configFromEnv(lookup)
 		return role{cfg: cfg}, err
+	case "mcp":
+		cfg, err := mcpConfigFromEnv(lookup)
+		return role{mcp: &cfg}, err
 	default:
-		return role{}, fmt.Errorf("LLM_ROLE must be front or back, not %q", v)
+		return role{}, fmt.Errorf("LLM_ROLE must be front, back or mcp, not %q", v)
 	}
 }

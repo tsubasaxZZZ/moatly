@@ -19,3 +19,15 @@ extensions:
     enabled: true
     bundled: true
     timeout: 300
+{{- range .MCP }}
+  # 外の MCP（moatly の中継を通す。トークンは中継が付ける）
+  {{ .Name }}:
+    type: streamable_http
+    name: {{ .Name }}
+    enabled: true
+    uri: {{ printf "%q" .URI }}
+    headers: {}
+    env_keys: []
+    envs: {}
+    timeout: 300
+{{- end }}

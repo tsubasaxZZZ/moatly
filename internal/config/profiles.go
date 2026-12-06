@@ -14,6 +14,14 @@ import (
 // profileName はプロファイルの名前に使える形。/ や .. でフォルダの外を読ませない。
 var profileName = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]*$`)
 
+// ValidateProfileName は、プロファイルの名前が使える形かを確かめる（フォルダの外を読ませない・書かせない）。
+func ValidateProfileName(name string) error {
+	if !profileName.MatchString(name) {
+		return fmt.Errorf("invalid profile name %q (use a-z, 0-9, - and _)", name)
+	}
+	return nil
+}
+
 // ProfileDir は、ユーザーの設定のフォルダ（~/.config/moatly/profiles）にあるプロファイルと、組み込みのプロファイル。
 type ProfileDir struct {
 	Dir     string
@@ -22,8 +30,8 @@ type ProfileDir struct {
 
 // Profile は名前でプロファイルを探す。
 func (d ProfileDir) Profile(name string) (Profile, bool, error) {
-	if !profileName.MatchString(name) {
-		return Profile{}, false, fmt.Errorf("invalid profile name %q (use a-z, 0-9, - and _)", name)
+	if err := ValidateProfileName(name); err != nil {
+		return Profile{}, false, err
 	}
 	f, err := os.Open(filepath.Join(d.Dir, name+".yaml"))
 	if errors.Is(err, fs.ErrNotExist) {

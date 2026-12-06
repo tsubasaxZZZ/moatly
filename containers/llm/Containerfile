@@ -2,6 +2,8 @@
 # 前（front）: エージェントの内側のネットワークで :11434 を受け、ソケットへ流すだけ（front.go）。キー・宛先を持たない。
 # 後ろ（back）: ソケットだけで待ち受け、推論に要るパスだけを通し、本文の model を設定の値に書き換え、
 # LLM のサーバーに外を取りに行かせる入力を拒む（relay.go）。宛先は起動時に環境変数で、API キーはファイルで受け取る。
+# 外の MCP の後ろ（mcp）: ソケットだけで待ち受け、設定の URL のパスへの POST・GET・DELETE だけを通し、
+# トークンを付け替えて MCP のサーバーへ送る（mcp.go）。前は LLM と同じ front を使い、ソケットのボリュームを URL ごとに分ける。
 # 標準ライブラリだけの Go のプログラムを、ビルドの段で作って小さい土台に置く。
 # どちらの土台も、タグに加えて manifest list の digest（amd64・arm64 を含む）で固定する
 FROM docker.io/library/golang:1.26-alpine@sha256:ecb67f987aa1a57794c91d19ade7ae0209f2f0f5496aaef9e6ae85ddf92d02ab AS build

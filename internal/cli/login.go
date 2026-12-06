@@ -10,9 +10,11 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/tsubasaxZZZ/moatly/internal/config"
 	"github.com/tsubasaxZZZ/moatly/internal/launch"
+	"github.com/tsubasaxZZZ/moatly/internal/mcpauth"
 )
 
 // ErrReported は、エラーの文をもう書いた（呼び出し元は終了コード 1 にするだけ）。
@@ -32,6 +34,23 @@ type SecretHost struct {
 	In     Terminal
 	Out    io.Writer // 案内と結果
 	Err    io.Writer // 断りの文
+	// MCPAuth は、MCP のサーバーへの問い合わせとブラウザでのサインイン（nil なら問い合わせない）
+	MCPAuth MCPAuth
+	// Now は今の時刻（moatly mcp list の期限の目安）。nil なら time.Now
+	Now func() time.Time
+}
+
+func (h SecretHost) now() time.Time {
+	if h.Now == nil {
+		return time.Now()
+	}
+	return h.Now()
+}
+
+// MCPAuth は、MCP のサーバーがサインインを求めるかの問い合わせと、ブラウザでのサインイン。
+type MCPAuth interface {
+	Probe(url string) (mcpauth.Challenge401, error)
+	SignIn(url string, s mcpauth.Store) error
 }
 
 // Login は、秘密（今は llm の API キーだけ）を人に打ち込んでもらい、置き場所に保存する。
@@ -45,36 +64,48 @@ func Login(h SecretHost, name string) error {
 		return ErrReported
 	}
 	p := launch.KeyPath(launch.DataDir(h.Getenv, h.Home))
-	exists, err := keyExists(p)
-	if err != nil {
-		return err
-	}
-	if exists {
-		fmt.Fprint(h.Out, "A key is already saved. Replace it? [y/N] ")
-		answer, err := h.In.ReadLine()
-		if err != nil && !errors.Is(err, io.EOF) { // EOF（Ctrl-D）は答えなし＝N
-			return err
-		}
-		if a := strings.ToLower(strings.TrimSpace(answer)); a != "y" && a != "yes" {
-			fmt.Fprintln(h.Out, "Kept the saved key.")
-			return nil
-		}
-	}
-	fmt.Fprintf(h.Out, "API key for the LLM%s\n(input is hidden; press Enter when done): ", h.llmAt())
-	key, err := h.In.ReadHidden()
-	fmt.Fprintln(h.Out)                        // 隠した入力では Enter が画面に出ないので、改行する
-	if err != nil && !errors.Is(err, io.EOF) { // EOF（Ctrl-D）は何も入っていないのと同じ
-		return err
-	}
-	key = bytes.TrimSpace(key)
-	if len(key) == 0 {
-		return errors.New("no key was entered; nothing was saved")
-	}
-	if err := saveKey(p, key); err != nil {
+	saved, err := h.askSecret(p, "moatly login llm", "A key is already saved. Replace it?", "Kept the saved key.",
+		fmt.Sprintf("API key for the LLM%s", h.llmAt()), "no key was entered; nothing was saved")
+	if err != nil || !saved {
 		return err
 	}
 	fmt.Fprintf(h.Out, "Saved to %s (mode 0600).\nOnly the LLM relay reads it. The agent never sees the key.\n", short(h.Home, p))
 	return nil
+}
+
+// askSecret は、秘密（API キー・MCP のトークン）を人に打ち込んでもらい、p に 0600 で保存する（端末かは呼ぶ側が確かめる）。
+// 既にあれば replace の問いで確かめ、y でなければ kept を出して保存しない（saved は false）。
+// p やフォルダ（dirs も）がシンボリックリンクなら、書かずに止める（retry は案内に出す命令）。
+func (h SecretHost) askSecret(p, retry, replace, kept, prompt, empty string, dirs ...string) (saved bool, err error) {
+	exists, err := keyExists(p, retry, dirs...)
+	if err != nil {
+		return false, err
+	}
+	if exists {
+		fmt.Fprint(h.Out, replace+" [y/N] ")
+		answer, err := h.In.ReadLine()
+		if err != nil && !errors.Is(err, io.EOF) { // EOF（Ctrl-D）は答えなし＝N
+			return false, err
+		}
+		if a := strings.ToLower(strings.TrimSpace(answer)); a != "y" && a != "yes" {
+			fmt.Fprintln(h.Out, kept)
+			return false, nil
+		}
+	}
+	fmt.Fprintf(h.Out, "%s\n(input is hidden; press Enter when done): ", prompt)
+	key, err := h.In.ReadHidden()
+	fmt.Fprintln(h.Out)                        // 隠した入力では Enter が画面に出ないので、改行する
+	if err != nil && !errors.Is(err, io.EOF) { // EOF（Ctrl-D）は何も入っていないのと同じ
+		return false, err
+	}
+	key = bytes.TrimSpace(key)
+	if len(key) == 0 {
+		return false, errors.New(empty)
+	}
+	if err := saveKey(p, key); err != nil {
+		return false, err
+	}
+	return true, nil
 }
 
 // knownSecret は、login・logout のあとの名前が知っているものかを確かめる（今は llm だけ。将来ほかを足す）。
@@ -127,22 +158,25 @@ func (h SecretHost) llmAt() string {
 	return " at " + cfg.LLM.URL
 }
 
-// keyExists は、キーのファイル p があるかを確かめる。p や、そのフォルダがシンボリックリンクなら、
-// リンクの先（どこか分からない場所）に書かないように止める。
-func keyExists(p string) (bool, error) {
-	for _, q := range []string{filepath.Dir(p), p} {
+// keyExists は、秘密のファイル p があるかを確かめる。dirs・p のフォルダ・p のどれかがシンボリックリンクなら、
+// リンクの先（どこか分からない場所）に書かないように止める（retry は、直したあとに打つ命令）。
+func keyExists(p, retry string, dirs ...string) (bool, error) {
+	for _, q := range append(append(dirs, filepath.Dir(p)), p) {
 		fi, err := os.Lstat(q)
 		if errors.Is(err, fs.ErrNotExist) {
-			return false, nil
+			if q == p {
+				return false, nil
+			}
+			continue
 		}
 		if err != nil {
 			return false, err
 		}
 		if fi.Mode()&fs.ModeSymlink != 0 {
-			return false, fmt.Errorf("%s is a symbolic link; nothing was saved (remove the link, then run moatly login llm again)", q)
+			return false, fmt.Errorf("%s is a symbolic link; nothing was saved (remove the link, then run %s again)", q, retry)
 		}
 		if q == p && !fi.Mode().IsRegular() {
-			return false, fmt.Errorf("%s is not a regular file; nothing was saved (remove it, then run moatly login llm again)", q)
+			return false, fmt.Errorf("%s is not a regular file; nothing was saved (remove it, then run %s again)", q, retry)
 		}
 	}
 	return true, nil

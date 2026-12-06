@@ -5,7 +5,7 @@ package integration
 // 結合テストの土台: moatly と偽物の LLM（echo-llm）をビルドし、コンテナランタイムを決める。
 // MOATLY_RUNTIME=docker なら docker、それ以外（空・podman）なら podman。moatly 本体も同じ変数を見る。
 // 一時の設定（MOATLY_CONFIG）と置き場所（XDG_DATA_HOME）を使い、利用者の本物の設定には触れない。
-// テストは順に流す（net → agent → workdir）。どれも同じ組み合わせ（プロファイルなし）の proxy などを使うので、並べて流さない。
+// テストは順に流す（net → agent → workdir → mcp）。どれも同じ組み合わせ（プロファイルなし）の proxy などを使うので、並べて流さない。
 
 import (
 	"crypto/sha256"
@@ -14,6 +14,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"sort"
 	"strings"
 	"testing"
 	"time"
@@ -53,7 +54,7 @@ func run(m *testing.M) int {
 		return 2
 	}
 	defer rt.rmTmp(tmpRoot)
-	for _, b := range [][2]string{{"moatly", "./cmd/moatly"}, {"echo-llm", "./tests/echo-llm"}} {
+	for _, b := range [][2]string{{"moatly", "./cmd/moatly"}, {"echo-llm", "./tests/echo-llm"}, {"echo-mcp", "./tests/echo-mcp"}} {
 		c := exec.Command("go", "build", "-o", filepath.Join(binDir, b[0]), b[1])
 		c.Dir = repoRoot
 		if out, err := c.CombinedOutput(); err != nil {
@@ -226,6 +227,19 @@ func setHash(dests, relay string) string {
 		return sha12("relay=" + relay)
 	}
 	return sha12(dests + "\nrelay=" + relay)
+}
+
+// setHashMCP: 外の MCP のある組み合わせのハッシュ（setHash の行のあとに、並べた mcp=<MCP の URL のハッシュ> の行。launch.SetHash と同じ）
+func setHashMCP(dests, relay string, mcp ...string) string {
+	sort.Strings(mcp)
+	lines := "relay=" + relay
+	if dests != "" {
+		lines = dests + "\n" + lines
+	}
+	for _, m := range mcp {
+		lines += "\nmcp=" + m
+	}
+	return sha12(lines)
 }
 
 // waitFor は cond が真になるまで、間隔 interval で最大 limit だけ待つ。

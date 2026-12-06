@@ -61,8 +61,8 @@ func writeFile(name string, data []byte) error {
 }
 
 // AgentEnv はエージェントのコンテナに渡す環境変数。
-// プロキシの変数は moatly の値で、定義の env より優先する。
-func AgentEnv(l agent.Launch) map[string]string {
+// プロキシの変数は moatly の値で、定義の env より優先する。relays は、プロキシを通さずに直接つなぐ中継（外の MCP の前の中継）の名前。
+func AgentEnv(l agent.Launch, relays ...string) map[string]string {
 	env := make(map[string]string, len(l.Env)+6)
 	for k, v := range l.Env {
 		env[k] = v
@@ -70,8 +70,12 @@ func AgentEnv(l agent.Launch) map[string]string {
 	for _, k := range []string{"HTTPS_PROXY", "HTTP_PROXY", "https_proxy", "http_proxy"} {
 		env[k] = ProxyURL
 	}
+	noProxy := NoProxy
+	if len(relays) > 0 {
+		noProxy = RelayName + "," + strings.Join(relays, ",") + ",localhost,127.0.0.1"
+	}
 	for _, k := range []string{"NO_PROXY", "no_proxy"} {
-		env[k] = NoProxy
+		env[k] = noProxy
 	}
 	return env
 }

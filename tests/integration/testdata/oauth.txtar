@@ -1,0 +1,110 @@
+# 外の MCP の OAuth のテスト。偽物の MCP のサーバー（echo-mcp -oauth）が偽の認可サーバーも演じる。
+# docs（11993）は Dynamic Client Registration だけ、cimd（11990）は Client ID Metadata Document だけを受ける（登録は 403）。
+# 本物のサインインはしない。人がブラウザで行うところは、signin（moatly の mcpauth を、リダイレクトをたどる偽のブラウザで動かす）で代える。
+# 項目の印: 1 つずつの項目は「# item: <名前>」の行、束の項目は「batch add <名前>」の行。
+# 変数（OAUTH_H・CIMD_H・OAUTH_PREFIX・OAUTH_TOKEN・OAUTH_STATE・CIMD_STATE・CLIENT_METADATA・OAUTH_NET）は scripts_test.go の setupScript が決める。
+# アクセストークンの期限は 16 秒（moatly は半分の 8 秒を過ぎたら更新する）。
+
+mkdir config
+exec echo-llm -addr 127.0.0.1:11991 &llm&
+exec echo-mcp -addr 127.0.0.1:11993 -oauth -token-prefix $OAUTH_PREFIX -expires 16s -log $WORK/oauth.log &mcp&
+exec echo-mcp -addr 127.0.0.1:11990 -oauth -cimd $CLIENT_METADATA -token-prefix $OAUTH_PREFIX -expires 16s -log $WORK/cimd.log &cimd&
+until 10 curl -s http://127.0.0.1:11991/api/version
+until 10 curl -s -o /dev/null http://127.0.0.1:11993/
+until 10 curl -s -o /dev/null http://127.0.0.1:11990/
+env MOATLY_LLM_URL=http://localhost:11991/v1 MOATLY_LLM_MODEL=echo-model:1b
+# 人が moatly mcp add で書いたのと同じ設定
+cp $WORK/src/config.yaml $WORK/config/config.yaml
+cd work
+
+# == サインインは、人が端末で行う
+# item: moatly mcp login（--token なし）は端末でなければ断る
+! exec moatly mcp login docs
+stderr 'must be run by a person in a terminal'
+# item: サインインする前は、moatly mcp list に none と出る
+exec moatly mcp list
+stdout '^docs +http://localhost:11993/mcp +settings .* none$'
+
+# 人がブラウザでサインインしたのと同じこと
+signin http://localhost:11993/mcp
+stdout 'Sign in to http://localhost:11993/mcp in your browser'
+signin http://localhost:11990/mcp
+# item: （ホスト側）認可サーバーが CIMD に対応しなければ、DCR で登録したクライアントを使う
+exec sh -c 'grep -Eq "\"kind\": \"dcr\"" "$OAUTH_STATE" && grep -q "^POST /register" "$WORK/oauth.log"'
+# item: （ホスト側）認可サーバーが CIMD に対応すれば、登録せずに moatly の文書の URL を client_id に使う
+exec sh -c 'grep -Eq "\"kind\": \"cimd\"" "$CIMD_STATE" && grep -Fq "\"client_id\": \"$CLIENT_METADATA\"" "$CIMD_STATE" && ! grep -q "^POST /register" "$WORK/cimd.log" && grep -Fxq "POST /token authorization_code $CLIENT_METADATA" "$WORK/cimd.log"'
+# item: （ホスト側）中継にマウントするトークンのフォルダには、アクセストークンの token だけがある
+exec sh -c 'test "$(ls -A "$(dirname "$OAUTH_TOKEN")")" = token && grep -q "^$OAUTH_PREFIX-at-" "$OAUTH_TOKEN" && ! grep -q -- "-rt-" "$OAUTH_TOKEN"'
+# item: （ホスト側）リフレッシュトークンは、トークンのフォルダの外（mcp-oauth）に 0600 である
+exec sh -c 'grep -q "$OAUTH_PREFIX-rt-" "$OAUTH_STATE" && test "$(stat -c %a "$OAUTH_STATE" 2>/dev/null || stat -f %Lp "$OAUTH_STATE")" = 600'
+# item: moatly mcp list に oauth と期限の目安が出る
+exec moatly mcp list
+stdout '^docs +http://localhost:11993/mcp +settings .* oauth \(access token expires in [0-9]+s\)$'
+stdout '^cimd +http://localhost:11990/mcp +settings .* oauth \(access token expires in [0-9]+s\)$'
+# item: moatly doctor の mcp に oauth と期限の目安が出る（ほかの項目の結果は見ない）
+exec sh -c 'moatly doctor || true'
+stdout 'docs \(oauth, access token expires in [0-9]+s\)'
+
+# == リフレッシュトークンもアクセストークンも、エージェントのコンテナに入らない
+! exec moatly --shell -c 'sleep 120' &bg&
+waitrunning $OAUTH_NET
+capture AGENT_C rt ps --filter name=moatly-agent- --filter network=$OAUTH_NET --format '{{.Names}}'
+# item: （ホスト側）後ろの中継にマウントするのはトークンのフォルダだけで、mcp-oauth はどのコンテナにもマウントしない
+rt inspect -f '{{range .Mounts}}{{.Source}} {{.Destination}} {{end}}' moatly-mcpup-$OAUTH_H
+stdout /run/secrets/mcp
+! stdout mcp-oauth
+rt inspect -f '{{range .Mounts}}{{.Source}} {{.Destination}} {{end}}' moatly-mcp-$OAUTH_H
+! stdout mcp-oauth
+! stdout /run/secrets
+# item: （ホスト側）エージェントのコンテナには、トークンのフォルダも mcp-oauth も無い
+rt inspect -f '{{range .Mounts}}{{.Source}} {{.Destination}} {{end}}{{range .Config.Env}}{{.}} {{end}}' $AGENT_C
+! stdout mcp-oauth
+! stdout 'mcp/'$OAUTH_H
+! stdout /run/secrets
+! stdout $OAUTH_PREFIX
+kill -INT bg
+wait bg
+
+# == サインイン済みなら道具を呼べ、期限が切れる前に更新される
+rm $WORK/oauth.log $WORK/cimd.log
+batch add 'サインイン済みなら、エージェントから道具を呼べる（DCR）' ok 'sh /work/mcpcall.sh moatly-mcp-'$OAUTH_H' | grep -q "authorization: present"'
+batch add 'サインイン済みなら、エージェントから道具を呼べる（CIMD）' ok 'sh /work/mcpcall.sh moatly-mcp-'$CIMD_H' | grep -q "authorization: present"'
+batch add '初めのアクセストークンの期限（16 秒）が過ぎても、更新されたトークンで道具を呼べる（DCR・CIMD）' ok 'sleep 20 && sh /work/mcpcall.sh moatly-mcp-'$OAUTH_H' | grep -q "authorization: present" && sh /work/mcpcall.sh moatly-mcp-'$CIMD_H' | grep -q "authorization: present"'
+batch add 'エージェントの環境変数にトークンが無い' ok '! env | grep -q '$OAUTH_PREFIX
+batch add 'エージェントのファイルにトークンが無い' ok '! grep -rqs '$OAUTH_PREFIX' / --exclude-dir=proc --exclude-dir=sys'
+batch run
+# item: （ホスト側）動いているあいだに refresh_token で更新され、上流には 2 つ以上のアクセストークンが届いた
+exec sh -c 'grep -q "^POST /token refresh_token client-" "$WORK/oauth.log" && test "$(grep "^POST /mcp Bearer " "$WORK/oauth.log" | awk "{print \$4}" | sort -u | wc -l)" -ge 2'
+# item: （ホスト側）CIMD でも、更新に同じ client_id（文書の URL）を使い、上流には 2 つ以上のアクセストークンが届いた
+exec sh -c 'grep -Fxq "POST /token refresh_token $CLIENT_METADATA" "$WORK/cimd.log" && test "$(grep "^POST /mcp Bearer " "$WORK/cimd.log" | awk "{print \$4}" | sort -u | wc -l)" -ge 2'
+# item: （ホスト側）上流には、トークンの無い要求が届いていない（中継はいつもアクセストークンを読めた）
+exec sh -c '! grep -q "^POST /mcp -$" "$WORK/oauth.log" "$WORK/cimd.log"'
+
+# == 片付け
+# item: （ホスト側）moatly mcp remove でサインインの状態もトークンも消える
+exec moatly mcp remove docs
+stdout 'Removed its sign-in.'
+exec sh -c '! test -e "$OAUTH_STATE" && ! test -e "$OAUTH_TOKEN"'
+exec moatly mcp remove cimd
+
+kill -KILL llm
+kill -KILL mcp
+kill -KILL cimd
+
+-- config/config.yaml --
+-- src/config.yaml --
+mcp:
+  docs:
+    url: http://localhost:11993/mcp
+  cimd:
+    url: http://localhost:11990/mcp
+-- work/mcpcall.sh --
+# 柵の中から MCP の道具 whoami を呼び、答え（SSE）を出す。
+# sh /work/mcpcall.sh <MCP の前の中継の名前>
+u="http://$1:11434/mcp"
+accept='Accept: application/json, text/event-stream'
+curl -sf --max-time 15 -X POST -H 'Content-Type: application/json' -H "$accept" \
+  -d '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"moatly-test","version":"0"}}}' \
+  "$u" >/dev/null || exit 1
+curl -sf --max-time 15 -X POST -H 'Content-Type: application/json' -H "$accept" \
+  -d '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"whoami","arguments":{}}}' "$u"

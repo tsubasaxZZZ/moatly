@@ -21,32 +21,38 @@ type Endpoint struct {
 // ParseLLMURL は llm.url を分解する。
 // ユーザー名・クエリ・# は受け付けない（秘密を URL に書かせない・宛先をあいまいにしない）。
 func ParseLLMURL(s string) (Endpoint, error) {
+	return parseURL("llm.url", s)
+}
+
+// parseURL は、設定の field に書いた URL（LLM・MCP）を分解する。
+// ユーザー名・クエリ・# は受け付けない（秘密を URL に書かせない・宛先をあいまいにしない）。
+func parseURL(field, s string) (Endpoint, error) {
 	u, err := url.Parse(s)
 	if err != nil {
-		return Endpoint{}, fmt.Errorf("llm.url: %w", err)
+		return Endpoint{}, fmt.Errorf("%s: %w", field, err)
 	}
 	if u.Scheme != "http" && u.Scheme != "https" {
-		return Endpoint{}, fmt.Errorf("llm.url must start with http:// or https://: %q", s)
+		return Endpoint{}, fmt.Errorf("%s must start with http:// or https://: %q", field, s)
 	}
 	if u.User != nil || strings.ContainsAny(s, "?#") {
-		return Endpoint{}, fmt.Errorf("llm.url must not contain a user name, query or fragment: %q", s)
+		return Endpoint{}, fmt.Errorf("%s must not contain a user name, query or fragment: %q", field, s)
 	}
 	if u.Hostname() == "" {
-		return Endpoint{}, fmt.Errorf("llm.url has no host: %q", s)
+		return Endpoint{}, fmt.Errorf("%s has no host: %q", field, s)
 	}
 	if !validHost(u.Hostname()) {
-		return Endpoint{}, fmt.Errorf("llm.url has an invalid host (use a DNS name or an IP address): %q", s)
+		return Endpoint{}, fmt.Errorf("%s has an invalid host (use a DNS name or an IP address): %q", field, s)
 	}
 	if !llmPath.MatchString(u.EscapedPath()) {
-		// パスは中継の環境変数（LLM_PREFIX）に入り、中継が上流に送る API のパスの先頭になる。
+		// パスは中継の環境変数（LLM_PREFIX・MCP_PATH）に入り、中継が上流に送るパスになる。
 		// 予想できる形に限り、区切り（; { }）・変数（$）・空白・% による符号化を入れさせない
-		return Endpoint{}, fmt.Errorf("llm.url path may contain only letters, digits and / . _ ~ -: %q", s)
+		return Endpoint{}, fmt.Errorf("%s path may contain only letters, digits and / . _ ~ -: %q", field, s)
 	}
 	port := map[string]int{"http": 80, "https": 443}[u.Scheme]
 	if p := u.Port(); p != "" {
 		port, err = strconv.Atoi(p)
 		if err != nil || port < 1 || port > 65535 {
-			return Endpoint{}, fmt.Errorf("llm.url has an invalid port: %q", s)
+			return Endpoint{}, fmt.Errorf("%s has an invalid port: %q", field, s)
 		}
 	}
 	return Endpoint{Scheme: u.Scheme, Host: u.Hostname(), Port: port, Path: u.Path, Local: isLocalHost(u.Hostname())}, nil

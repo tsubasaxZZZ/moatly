@@ -60,7 +60,7 @@ instead (see [Linux (Fedora)](#linux-fedora)).
 
 `<llm>` stands for the LLM settings (URL and model). Each LLM gets its own relay, so a run
 with other LLM settings never changes where the agents of another run send their data.
-`<hash>` stands for the set of destinations of the enabled profiles and the relay. Each set
+`<hash>` stands for the set of destinations of the enabled profiles, the relay and the MCP servers. Each set
 gets its own internal network and proxy, so agents started with different profiles cannot
 reach each other's destinations. Agents with the same destinations and LLM share them.
 
@@ -70,6 +70,7 @@ reach each other's destinations. Agents with the same destinations and LLM share
 | `moatly-llm-<llm>` | Front relay. The agent reaches it as `moatly-llm`. It is only on the internal networks, has no route out and no API key, and passes each connection to the back relay through a unix socket. One per LLM. |
 | `moatly-llmup-<llm>` | Back relay to your LLM (a small Go program; the same image as the front relay). Lets through only the chat and model-list APIs, sets `model` to your setting, and refuses requests that would make the LLM server fetch something from outside. The only container that can see the API key. It listens only on the unix socket (in the volume `moatly-llmsock-<llm>`), not on any TCP port, and is not on any internal network. One per LLM. |
 | `moatly-proxy-<hash>` | tinyproxy. Lets through only the `host:443` destinations of the enabled profiles. With no profile, it lets nothing through. One per set of destinations. |
+| `moatly-mcp-<mcp>`, `moatly-mcpup-<mcp>` | Front and back relay to an MCP server you added (see [MCP servers](#mcp-servers)). Same image and same split as the LLM relay; the back relay is the only container that can see the server's token. One pair per MCP server URL, only while an agent that uses it runs. |
 
 moatly creates the networks and the relay containers when an agent starts, and removes those that no other running agent uses when it exits. It builds the images (`localhost/moatly-agent`, `localhost/moatly-llm`, `localhost/moatly-proxy`) on first run. Images that are no longer used are removed too (see "Usage").
 
@@ -86,6 +87,9 @@ moatly creates the networks and the relay containers when an agent starts, and r
 | Making the LLM server fetch from outside: `image_url` that is not a `data:` URL, `file` and other content parts, `web_search_options`, `plugins`, `models`, `tools` whose type is not `function` | ❌ 400 |
 | The internet, with no profile enabled | ❌ |
 | Destinations in an enabled profile, HTTPS on port 443 | ✅ |
+| An MCP server you added, through `moatly-mcp-<mcp>`: `POST`, `GET` and `DELETE` on the path of its URL | ✅ |
+| Other paths and hosts through the MCP relay, using it as a proxy | ❌ 403 |
+| The MCP server's token, its refresh token, or its sign-in (a 401 from the server becomes a 502 that tells you to run `moatly mcp login`) | ❌ |
 | Other domains, look-alike domains, plain HTTP, ports other than 443 | ❌ |
 | Direct connections by IP address, external DNS lookups | ❌ no route |
 | Ollama or other services on the host, directly | ❌ (see [Known limits](#security-model-and-known-limits) for the Podman machine VM on macOS) |
@@ -193,6 +197,11 @@ moatly down --images           # also remove the moatly images that no running a
 moatly config                  # show the settings in effect and where each comes from (changes nothing; --json for scripts)
 moatly login llm               # save the API key for your LLM (you type it; the input is hidden)
 moatly logout llm              # remove the saved API key
+moatly mcp add docs <url>      # let the agent use an MCP server through moatly's relay (-p <profile> to add it to a profile)
+moatly mcp list                # list the MCP servers, where each is written, and their token or sign-in
+moatly mcp login docs          # sign in to an MCP server that uses OAuth, in your browser
+moatly mcp login docs --token  # save a fixed token for an MCP server (you type it; the input is hidden)
+moatly mcp remove docs         # remove an MCP server and its saved token or sign-in
 ```
 
 Flags go before the agent name. Everything after the agent name is passed to the agent.
@@ -246,11 +255,13 @@ workdir          ro                          default
 profiles         (none)                      default
 remote_approved  (none)                      default
 
+MCP servers: none (add one with moatly mcp add <name> <url>)
+
 To change a value, edit the settings file. Fields that widen the
 sandbox (profiles, workdir, remote_approved) can be set only there.
 ```
 
-`llm.key` shows only whether the key is saved (and its mode if others can read it), never the key. `moatly config --json` prints `{"files": {...}, "values": [{"name", "value", "source"}]}`.
+`llm.key` shows only whether the key is saved (and its mode if others can read it), never the key. The MCP servers used in every run are listed with whether a token is saved. `moatly config --json` prints `{"files": {...}, "values": [{"name", "value", "source"}], "mcp": [{"name", "url", "source", "token"}]}`.
 
 ### `~/.config/moatly/config.yaml`
 
@@ -406,6 +417,57 @@ Only the LLM relay reads it. The agent never sees the key.
 - The relay reads the key on every request, so after you replace the key, requests use the new key, also from agents that are already running. Nothing is restarted. With the Podman machine on macOS, the VM can take about 5 seconds to see the replaced file; requests sent during that time go without a key.
 - If `<data>/llm` is a symbolic link, moatly stops (it would mount the link's target).
 - The agent's container gets neither the key nor any file or variable that contains it.
+
+## MCP servers
+
+The agent can use MCP servers outside the sandbox that speak Streamable HTTP. Add one in your terminal:
+
+```
+$ moatly mcp add docs https://mcp.example.com/mcp
+Added the MCP server docs (https://mcp.example.com/mcp) to ~/.config/moatly/config.yaml.
+The agent reaches it through moatly's relay, in every run. What the agent sends to it leaves this machine.
+If it needs a token, save it with: moatly mcp login docs --token
+```
+
+- A person runs `moatly mcp add` in a terminal; that is the approval to send data to the server. If the input does not come from a terminal, it refuses.
+- By default the server goes into `mcp:` in the settings file and is used in every run. With `-p <profile>`, it goes into `mcp:` in that profile (the file is created if needed) and is used only when the profile is enabled. You can also write it yourself:
+
+  ```yaml
+  # ~/.config/moatly/config.yaml, or a profile
+  mcp:
+    docs:
+      url: https://mcp.example.com/mcp
+  ```
+
+- A name uses `a-z`, `0-9` and `-` (`developer` is taken by goose). If the same name is in two places that are both in effect, moatly does not start and says where. A URL outside this machine must use `https`; a user name, query or `#` is not allowed.
+- The agent never talks to the server directly. moatly adds the server to goose's settings as `http://moatly-mcp-<mcp>:11434<path>`. The front relay there passes the connection to the back relay `moatly-mcpup-<mcp>`, which sends to the server only `POST`, `GET` and `DELETE` on the path of the URL, and only the headers MCP needs. Server-sent events are passed on as they arrive. The server is not added to any profile's `egress`.
+- If the server needs a fixed token (an API key or a personal access token), save it:
+
+  ```
+  $ moatly mcp login docs --token
+  Token for the MCP server docs at https://mcp.example.com/mcp
+  (input is hidden; press Enter when done):
+  Saved to ~/.local/share/moatly/mcp/5c1f0b6a2d3e/token (mode 0600).
+  Only the relay for docs reads it. The agent never sees the token.
+  ```
+
+  It works like `moatly login llm`: only in a terminal, hidden input, mode 0600 in a folder with mode 0700, no symbolic links. The token is saved per URL in `<data>/mcp/<hash>/token`, so if the URL in the settings changes, the old token is not used. Only that server's back relay mounts `<data>/mcp/<hash>/`, read-only. It reads the token on every request, drops any `Authorization` header from the agent and adds `Bearer <token>` itself.
+- If the server uses OAuth, sign in in your browser. `moatly mcp add` does this right away when the server asks for it (it answers 401 with a `resource_metadata`); later, run `moatly mcp login <name>` without `--token`:
+
+  ```
+  $ moatly mcp login docs
+  Sign in to https://mcp.example.com/mcp in your browser. If it does not open, open this URL:
+    https://auth.example.com/authorize?...
+  Waiting for the sign-in (up to 5m0s)...
+  Signed in to the MCP server docs (https://mcp.example.com/mcp).
+  moatly renews the access token while it runs. Only the relay for docs reads the access token; the refresh token stays on this machine, outside every container.
+  ```
+
+  moatly follows the MCP specification: it finds the authorization server through the server's metadata, identifies itself with its Client ID Metadata Document (`https://tsubasaxzzz.github.io/moatly/oauth/client-metadata.json`) when the server supports it, or else registers itself (Dynamic Client Registration), and signs in with PKCE (`S256`), receiving the answer on `127.0.0.1`. Only in a terminal. The refresh token is saved in `<data>/mcp-oauth/<hash>/`, which no container sees; only the access token goes into `<data>/mcp/<hash>/token` for the relay. While moatly runs (and when it starts), it renews the access token once half of its lifetime has passed. If several moatly run at once, one renews and the others use the new token. If renewal fails, moatly prints a warning that asks you to run `moatly mcp login <name>` again. If the server refuses registration and accepts Client ID Metadata Documents only from some domains, ask its administrator to allow `tsubasaxzzz.github.io`.
+- If the server answers 401 (it needs a sign-in or a token), the relay does not pass it to the agent. The agent gets a 502 that says to run `moatly mcp login <name>`, without the server's `WWW-Authenticate` header, so it never tries to sign in from inside the sandbox.
+- MCP servers that run inside the sandbox (stdio) are not supported.
+- `moatly mcp list` shows every server written in the settings file and in profiles, where it is written, and whether a token is saved or when the sign-in's access token expires (never a token). `moatly config` and `moatly doctor` show the servers used in every run.
+- `moatly mcp remove <name>` removes the server and its saved token or sign-in (they stay if another name uses the same URL). Add `-p <profile>` when the name is in more than one place. `moatly mcp login <name> --token` replaces a sign-in with a fixed token, and a sign-in replaces a fixed token.
 
 ## Adding an agent
 

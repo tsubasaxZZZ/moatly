@@ -4,7 +4,8 @@ package agent
 //   [x] 組み込みの goose の定義を名前で取り出せる
 //   [x] ollama のとき、goose の設定が Ollama を向き、文脈の長さが入る
 //   [x] openai のとき、goose の設定が OpenAI 互換の中継を向き、環境変数にダミーのキーが入る
-//   [x] goose の拡張機能は builtin の developer だけ
+//   [x] goose の拡張機能は builtin の developer だけ（MCP が無いとき）
+//   [x] MCP があれば、goose の拡張機能に streamable_http で、中継の URI と空の headers を書く
 //   [x] 組み込みの goose は会話の履歴の場所を state に持つ
 //   [x] 自作の定義のフォルダから定義を読める
 //   [x] 知らないフィールド（network, mounts, privileged など。入れ子の中も）がある定義はエラー
@@ -281,5 +282,26 @@ func Test組み込みのgooseは会話の履歴の場所をstateに持つ(t *tes
 	want := []string{"/home/agent/.local/share/goose", "/home/agent/.local/state/goose"}
 	if strings.Join(l.State, ",") != strings.Join(want, ",") {
 		t.Errorf("State = %v, want %v", l.State, want)
+	}
+}
+
+func Test_MCPがあればgooseの拡張機能にstreamable_httpで中継のURIを書く(t *testing.T) {
+	_, cfg := buildGoose(t, LLM{Mode: ModeOllama, BaseURL: RelayURL, Model: "m", Context: 8192,
+		MCP: []MCP{{Name: "docs", URI: "http://moatly-mcp-0123456789ab:11434/mcp"}, {Name: "my-tickets", URI: "http://moatly-mcp-ba9876543210:11434/"}}})
+	exts, _ := cfg["extensions"].(map[string]any)
+	if len(exts) != 3 || exts["developer"] == nil {
+		t.Fatalf("extensions = %#v", exts)
+	}
+	for name, uri := range map[string]string{"docs": "http://moatly-mcp-0123456789ab:11434/mcp", "my-tickets": "http://moatly-mcp-ba9876543210:11434/"} {
+		e, _ := exts[name].(map[string]any)
+		want := map[string]any{"type": "streamable_http", "name": name, "enabled": true, "uri": uri, "timeout": 300}
+		for k, v := range want {
+			if e[k] != v {
+				t.Errorf("%s.%s = %#v, want %#v", name, k, e[k], v)
+			}
+		}
+		if h, ok := e["headers"].(map[string]any); !ok || len(h) != 0 {
+			t.Errorf("%s.headers = %#v, want {}", name, e["headers"])
+		}
 	}
 }

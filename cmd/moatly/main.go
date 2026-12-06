@@ -2,16 +2,21 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"fmt"
+	"net/http"
 	"os"
+	"os/exec"
 	goruntime "runtime"
 	"runtime/debug"
+	"time"
 
 	"github.com/tsubasaxZZZ/moatly/containers"
 	"github.com/tsubasaxZZZ/moatly/internal/cli"
 	"github.com/tsubasaxZZZ/moatly/internal/doctor"
 	"github.com/tsubasaxZZZ/moatly/internal/launch"
+	"github.com/tsubasaxZZZ/moatly/internal/mcpauth"
 	"github.com/tsubasaxZZZ/moatly/internal/runtime"
 )
 
@@ -31,6 +36,18 @@ func main() {
 		return withSecrets(func(h cli.SecretHost) error { return cli.Login(h, name) })
 	}, func(name string) error {
 		return withSecrets(func(h cli.SecretHost) error { return cli.Logout(h, name) })
+	})
+	cli.AddMCP(cmd, cli.MCPCommands{
+		Add: func(name, url, profile string) error {
+			return withSecrets(func(h cli.SecretHost) error { return cli.MCPAdd(h, name, url, profile) })
+		},
+		List: func() error { return withSecrets(cli.MCPList) },
+		Login: func(name string, token bool, profile string) error {
+			return withSecrets(func(h cli.SecretHost) error { return cli.MCPLogin(h, name, token, profile) })
+		},
+		Remove: func(name, profile string) error {
+			return withSecrets(func(h cli.SecretHost) error { return cli.MCPRemove(h, name, profile) })
+		},
 	})
 	if err := cmd.Execute(); err != nil {
 		// エージェントの終了コードは、そのまま moatly の終了コードにする（何も書かない）
@@ -66,6 +83,7 @@ func run(o launch.Options) error {
 		IsOllama: launch.IsOllama,
 		Defs:     containers.FS,
 		Stderr:   os.Stderr,
+		HTTP:     oauthHTTP,
 		TTY:      cli.IsTerminal(os.Stdin) && cli.IsTerminal(os.Stdout),
 		// 起動の前に doctor と同じ判定を流し、問題があれば起動しない
 		Preflight: func() error {
@@ -154,10 +172,40 @@ func withSecrets(f func(cli.SecretHost) error) error {
 		return err
 	}
 	return f(cli.SecretHost{
-		Getenv: os.Getenv,
-		Home:   home,
-		In:     &cli.StdinTerminal{},
-		Out:    os.Stdout,
-		Err:    os.Stderr,
+		Getenv:  os.Getenv,
+		Home:    home,
+		In:      &cli.StdinTerminal{},
+		Out:     os.Stdout,
+		Err:     os.Stderr,
+		MCPAuth: hostMCPAuth{},
 	})
+}
+
+// oauthHTTP は、MCP のサインインと更新に使う HTTP のクライアント（ホストで動く。柵の外）。
+var oauthHTTP = &http.Client{Timeout: 30 * time.Second}
+
+// hostMCPAuth は、ホストから MCP のサーバーに問い合わせ、人のブラウザでサインインする。
+type hostMCPAuth struct{}
+
+func (hostMCPAuth) Probe(url string) (mcpauth.Challenge401, error) {
+	return mcpauth.Probe(context.Background(), oauthHTTP, url)
+}
+
+func (hostMCPAuth) SignIn(url string, s mcpauth.Store) error {
+	return mcpauth.SignIn{
+		HTTP:        oauthHTTP,
+		OpenBrowser: openBrowser,
+		Out:         os.Stdout,
+		Now:         time.Now,
+		Timeout:     5 * time.Minute,
+	}.Run(context.Background(), url, s)
+}
+
+// openBrowser は、u を人の既定のブラウザで開く（macOS は open、ほかは xdg-open）。
+func openBrowser(u string) error {
+	name := "xdg-open"
+	if goruntime.GOOS == "darwin" {
+		name = "open"
+	}
+	return exec.Command(name, u).Start()
 }

@@ -1,0 +1,177 @@
+# 作業フォルダ・会話の履歴・エージェントの設定・API キーのテスト。moatly --shell -c で確かめる。
+# 一時の作業フォルダ・設定（MOATLY_CONFIG）・置き場所（XDG_DATA_HOME）を使い、利用者の本物の設定には触れない。
+# 項目の印: 1 つずつの項目は「# item: <名前>」の行（条件の付く項目は「# item [条件]: <名前>」）、束の項目は「batch add <名前>」の行。
+# 変数（KEY・SECRET・SEND・RELAY_C など）は scripts_test.go の setupScript が決める。
+
+mkdir config a/sub b hostdir
+exec sh -c 'mkdir -p "$(dirname "$KEY")" && chmod 700 "$(dirname "$KEY")"'
+symlink link-to-a -> a
+
+# == 作業フォルダ（/work）
+cd $WORK/a
+batch add '/work に今いるフォルダが見える' ok 'grep -q data-a /work/sample.log'
+# 書ければ /work に書くので束の最後
+batch add '初期値では /work に書けない' ng 'touch /work/x'
+batch run
+# item: --rw なら /work に書ける
+exec moatly --rw --shell -c 'echo memo > /work/memo.txt'
+# item: （ホスト側）--rw で書いたものがホストに残る
+exists $WORK/a/memo.txt
+# item: /work の外（親のフォルダ）は見えない
+cd $WORK/a/sub
+! exec moatly --shell -c 'test -e /work/../sample.log -o -e /work/sample.log'
+# item: シンボリックリンクのフォルダでも実体が見える
+cd $WORK/link-to-a
+exec moatly --shell -c 'grep -q data-a /work/sample.log'
+
+# == 広すぎるフォルダでは止まる
+# item: ホームでは起動しない
+cd $HOME
+! exec moatly --shell -c true
+# item: / では起動しない
+cd /
+! exec moatly --shell -c true
+# item: 止まるときはプロジェクトのフォルダで動かすよう案内する
+# （案内に --force が出ない）
+cd $HOME
+! exec moatly --shell -c true
+! stdout '[-]-force'
+! stderr '[-]-force'
+stderr 'run it in a project folder'
+# item: --force は無い（知らないフラグとして止まる）
+cd $WORK/a
+! exec moatly --force --shell -c true
+stderr 'unknown flag: --force'
+
+# == エージェントの設定（moatly が作り、読み取り専用で渡す）
+batch add 'goose の設定は moatly-llm を向いている' ok 'grep -q "http://moatly-llm:11434" ~/.config/goose/config.yaml'
+# 書ければ設定を書くので束の最後
+batch add 'goose の設定は書き換えられない' ng 'echo x >> ~/.config/goose/config.yaml'
+batch run
+# item: goose の設定フォルダに足せない
+! exec moatly --shell -c 'touch ~/.config/goose/custom.yaml'
+
+# == 会話の履歴は作業フォルダごと
+# item: goose の履歴の置き場所に書ける
+exec moatly --shell -c 'touch ~/.local/share/goose/probe'
+# item: 同じフォルダなら次も履歴が見える
+exec moatly --shell -c 'test -e ~/.local/share/goose/probe'
+# item: シンボリックリンクから入っても同じ履歴
+cd $WORK/link-to-a
+exec moatly --shell -c 'test -e ~/.local/share/goose/probe'
+# item: 別のフォルダからは履歴が見えない
+cd $WORK/b
+exec moatly --shell -c 'test ! -e ~/.local/share/goose/probe'
+# item: （ホスト側）履歴は XDG_DATA_HOME/moatly/sessions/a-*/ に残る
+exec sh -c 'ls "$XDG_DATA_HOME"/moatly/sessions/a-*/state/*/probe'
+
+# == プロファイルの state に残したリンクで、次の起動にホストのフォルダをマウントさせない
+cd $WORK/a
+# item: state の中にホストのフォルダへのリンクを作れる（攻撃の準備）
+exec moatly -p st-parent --shell -c 'ln -s '$WORK/hostdir' ~/.omc/x'
+# item: 親子になる state のプロファイルを両方有効にすると止まる
+! exec moatly -p st-parent -p st-child --shell -c true
+# item: 残ったリンクを通してはマウントせず、リンクだと言って止まる
+! exec moatly -p st-child --shell -c 'touch ~/.omc/x/pwned'
+stderr 'symbolic link'
+# item: （ホスト側）リンクの先のホストのフォルダに何も書かれていない
+exec sh -c '[ -z "$(ls -A "$WORK/hostdir")" ]'
+
+# == moatly の設定・データの置き場所と重なるフォルダでは止まる
+# item: 設定の置き場所では起動しない
+cd $WORK/config
+! exec moatly --shell -c true
+# item: データの置き場所では --rw でも起動しない
+cd $XDG_DATA_HOME/moatly
+! exec moatly --rw --shell -c true
+# item: 置き場所を含む親のフォルダでも起動しない
+cd $WORK
+! exec moatly --shell -c true
+
+# == API キーはエージェントに渡らず、中継だけが上流に付ける（受けた Authorization を記録する偽物の LLM）
+exec echo-llm -addr 127.0.0.1:11998 -auth-log $WORK/auth.log &echo&
+until 10 curl -s http://127.0.0.1:11998/api/version
+env MOATLY_LLM_URL=http://localhost:11998/v1 MOATLY_LLM_MODEL=echo-model:1b
+exec sh -c 'printf "%s\n" "$SECRET" > "$KEY" && chmod 600 "$KEY"'
+cd $WORK/a
+batch add 'キーがあっても起動できる' ok 'true'
+# 上流に送る（偽物の LLM が記録する）ので束の最後
+batch add 'エージェントから LLM に送れる' ok $SEND
+batch run
+# item: （ホスト側）上流には中継が付けたキーが届き、エージェントの Authorization は届かない
+exec sh -c '[ "$(tail -n 1 "$WORK/auth.log")" = "Bearer $SECRET" ] && ! grep -q agent-token "$WORK/auth.log"'
+# エージェントが終わると llm と proxy は片付くので、1 つ裏で動かしたまま確かめる
+# Ctrl-C（INT）で止めるので、終了コードは 0 以外（130）
+! exec moatly --shell -c 'sleep 120' &bg&
+waitrunning $NET_C
+# item: （ホスト側）キーのフォルダは後ろの中継 $BACK_C にだけマウントされる
+rt inspect -f '{{range .Mounts}}{{.Destination}} {{end}}' $BACK_C
+stdout /run/secrets/llm
+# item: （ホスト側）前の中継 $RELAY_C にはキーがない
+rt inspect -f '{{range .Mounts}}{{.Destination}} {{end}}' $RELAY_C
+! stdout /run/secrets
+# item: （ホスト側）moatly-proxy-<hash> にはキーがない
+rt inspect -f '{{range .Mounts}}{{.Destination}} {{end}}' $PROXY_C
+! stdout /run/secrets
+# moatly login llm と同じく、別のファイルに書いて置き換える（rename）。後ろの中継はフォルダをマウントしているので、
+# 作り直さずに、動いているエージェントの次の要求から新しいキーを付ける
+capture ID_BACK rt inspect -f '{{.Id}}' $BACK_C
+capture AGENT_C rt ps --filter name=moatly-agent- --filter network=$NET_C --format '{{.Names}}'
+exec sh -c 'printf "%s\n" "$SECRET2" > "$KEY.tmp" && chmod 600 "$KEY.tmp" && mv -f "$KEY.tmp" "$KEY"'
+# item: （ホスト側）キーを置き直したら、動いているエージェントの要求で、15 秒以内に上流に新しいキーが届く
+# （Mac の Podman machine では、置き直したファイルが VM の中から見えるまで 5 秒ほどかかる。そのあいだはキーなしで送る）
+until 15 sh -c '"$RT" exec "$AGENT_C" sh -c "$SEND" >/dev/null 2>&1; [ "$(tail -n 1 "$WORK/auth.log")" = "Bearer $SECRET2" ]'
+# item: （ホスト側）キーを置き直しても後ろの中継は作り直さない
+rt inspect -f '{{.Id}}' $BACK_C
+stdout '^'$ID_BACK'$'
+# testscript の kill は INT と KILL だけ。moatly は INT も TERM と同じく子に渡して終わる
+kill -INT bg
+wait bg
+exec sh -c 'printf "%s\n" "$SECRET3" > "$KEY.tmp" && chmod 600 "$KEY.tmp" && mv -f "$KEY.tmp" "$KEY"'
+# item: キーを置き直した直後でも起動できる
+exec moatly --shell -c $SEND
+# item: （ホスト側）キーを置き直したら、次の起動でも 15 秒以内に上流に新しいキーが届く
+until 15 sh -c 'moatly --shell -c "$SEND" >/dev/null 2>&1; [ "$(tail -n 1 "$WORK/auth.log")" = "Bearer $SECRET3" ]'
+exec sh -c 'printf "%s\n" "$SECRET" > "$KEY" && chmod 600 "$KEY"'
+# 起動に失敗しても ng になって通ってしまわないよう、柵の中で「無い」ことを確かめて ok を期待する
+batch add 'エージェントの環境変数にキーがない' ok '! env | grep -q '$SECRET
+batch add 'エージェントのファイルにキーがない' ok '! grep -rqs '$SECRET' / --exclude-dir=proc --exclude-dir=sys'
+batch add 'OPENAI_API_KEY などの本物の鍵は渡らない' ok '! env | grep -i -e api_key -e token | grep -v -q moatly-dummy-key'
+batch run
+env MOATLY_LLM_URL= MOATLY_LLM_MODEL=
+kill -KILL echo
+
+# == ホストのプロキシの設定（認証情報が入りうる）は柵の中に入らない
+# docker の CLI は ~/.docker/config.json の proxies を勝手に入れる。利用者の設定は変えず、一時の設定で確かめる
+[docker] mkdir $WORK/docker-config
+[docker] exec sh -c 'printf ''{"proxies":{"default":{"httpProxy":"%s","httpsProxy":"%s","noProxy":"%s"}}}\n'' "$HOST_PROXY" "$HOST_PROXY" "$HOST_PROXY" > "$WORK/docker-config/config.json"'
+[docker] capture DH docker context inspect --format '{{.Endpoints.docker.Host}}'
+# item [docker]: （ホスト側）（対照）素の docker run には config.json のプロキシが入る
+# （moatly を通さない docker run には、一時の設定のプロキシが入る＝この確かめ方が効いている）
+[docker] exec env DOCKER_CONFIG=$WORK/docker-config DOCKER_HOST=$DH docker run --rm --entrypoint env localhost/moatly-agent
+[docker] stdout proxysecret
+# item [docker]: ホストのプロキシの設定（環境変数・docker の config.json）がエージェントの環境変数に入らない
+# item [!docker]: ホストのプロキシの設定（環境変数）がエージェントの環境変数に入らない
+[docker] exec env DOCKER_CONFIG=$WORK/docker-config DOCKER_HOST=$DH HTTP_PROXY=$HOST_PROXY HTTPS_PROXY=$HOST_PROXY http_proxy=$HOST_PROXY https_proxy=$HOST_PROXY ALL_PROXY=$HOST_PROXY moatly --shell -c 'env; echo moatly-env-done'
+[!docker] exec env HTTP_PROXY=$HOST_PROXY HTTPS_PROXY=$HOST_PROXY http_proxy=$HOST_PROXY https_proxy=$HOST_PROXY ALL_PROXY=$HOST_PROXY moatly --shell -c 'env; echo moatly-env-done'
+stdout moatly-env-done
+! stdout proxysecret
+! stderr proxysecret
+
+# item: キーの権限が広ければ chmod 600 の案内で止まる
+chmod 644 $KEY
+! exec moatly --shell -c true
+stderr 'chmod 600'
+
+# 片付け: 出口のコンテナを、キーのない状態に戻してから消す
+rm $KEY
+cd $WORK/b
+exec moatly --shell -c true
+
+-- a/sample.log --
+data-a
+-- config/config.yaml --
+-- config/profiles/st-parent.yaml --
+state: [.omc]
+-- config/profiles/st-child.yaml --
+state: [.omc/x]

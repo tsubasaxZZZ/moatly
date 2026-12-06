@@ -1,0 +1,64 @@
+package main
+
+import "testing"
+
+func env(m map[string]string) func(string) (string, bool) {
+	return func(k string) (string, bool) { v, ok := m[k]; return v, ok }
+}
+
+func Test設定は環境変数から読む(t *testing.T) {
+	cfg, err := configFromEnv(env(map[string]string{
+		"LLM_MODE": "ollama", "LLM_UPSTREAM": "http://h:11434", "LLM_HOST_HEADER": "localhost:11434",
+		"LLM_PREFIX": "/v1", "LLM_MODEL": "qwen3-coder:30b",
+	}))
+	want := Config{Mode: "ollama", Upstream: "http://h:11434", HostHeader: "localhost:11434", Prefix: "/v1", Model: "qwen3-coder:30b", KeyFile: "/run/secrets/llm/key"}
+	if err != nil || cfg != want {
+		t.Errorf("cfg = %+v, %v", cfg, err)
+	}
+}
+
+func Test設定の環境変数が欠けていれば起動しない(t *testing.T) {
+	full := map[string]string{"LLM_MODE": "openai", "LLM_UPSTREAM": "https://h", "LLM_HOST_HEADER": "h", "LLM_PREFIX": "", "LLM_MODEL": "m"}
+	for k := range full {
+		m := map[string]string{}
+		for k2, v := range full {
+			if k2 != k {
+				m[k2] = v
+			}
+		}
+		if _, err := configFromEnv(env(m)); err == nil {
+			t.Errorf("%s が無くても起動する", k)
+		}
+	}
+	bad := map[string]string{"LLM_MODE": "other", "LLM_UPSTREAM": "https://h", "LLM_HOST_HEADER": "h", "LLM_PREFIX": "", "LLM_MODEL": "m"}
+	if _, err := configFromEnv(env(bad)); err == nil {
+		t.Error("知らない LLM_MODE でも起動する")
+	}
+	empty := map[string]string{"LLM_MODE": "openai", "LLM_UPSTREAM": "https://h", "LLM_HOST_HEADER": "h", "LLM_PREFIX": "", "LLM_MODEL": ""}
+	if _, err := configFromEnv(env(empty)); err == nil {
+		t.Error("model が空でも起動する")
+	}
+}
+
+func Test役割はLLM_ROLEで選び前の中継は上流の設定を要らない(t *testing.T) {
+	r, err := roleFromEnv(env(map[string]string{"LLM_ROLE": "front"}))
+	if err != nil || r.front != true {
+		t.Errorf("front: %+v, %v", r, err)
+	}
+	full := map[string]string{"LLM_ROLE": "back", "LLM_MODE": "openai", "LLM_UPSTREAM": "https://h", "LLM_HOST_HEADER": "h", "LLM_PREFIX": "", "LLM_MODEL": "m"}
+	r, err = roleFromEnv(env(full))
+	if err != nil || r.front || r.cfg.Upstream != "https://h" {
+		t.Errorf("back: %+v, %v", r, err)
+	}
+	if _, err := roleFromEnv(env(map[string]string{"LLM_ROLE": "back"})); err == nil {
+		t.Error("後ろの中継が上流の設定なしで起動する")
+	}
+	for _, v := range []string{"", "other"} {
+		if _, err := roleFromEnv(env(map[string]string{"LLM_ROLE": v})); err == nil {
+			t.Errorf("LLM_ROLE=%q でも起動する", v)
+		}
+	}
+	if _, err := roleFromEnv(env(map[string]string{})); err == nil {
+		t.Error("LLM_ROLE が無くても起動する")
+	}
+}

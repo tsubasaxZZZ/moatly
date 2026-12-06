@@ -1,0 +1,108 @@
+// Package sandbox は、エージェントを柵の中で起動するときの計画（何をどうマウントし、どこにつなぐか）を立てる。
+// コンテナランタイムには依存しない。計画をランタイムの引数に直すのは別の部品の仕事。
+package sandbox
+
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"path/filepath"
+	"strings"
+)
+
+// NetworkInternal はエージェントをつなぐネットワークの名前の頭。外への経路がない（出口のコンテナだけが外に出られる）。
+// 実際には launch が、宛先の組み合わせごとの moatly-internal-<hash> に置き換える。
+const NetworkInternal = "moatly-internal"
+
+// ErrWorkDirTooBroad は、ホームのフォルダや / のように広すぎるフォルダで実行しようとしたときのエラー。
+// 丸ごと見せると ~/.ssh などの秘密まで柵の中に入ってしまう。
+var ErrWorkDirTooBroad = errors.New("work dir is too broad")
+
+// ErrWorkDirHoldsMoatly は、作業フォルダが moatly の設定・データの置き場所と重なるときのエラー。
+var ErrWorkDirHoldsMoatly = errors.New("work dir overlaps an moatly folder")
+
+// Input は計画を立てるための入力。
+type Input struct {
+	WorkDir string // moatly を実行したフォルダ
+	Home    string // 利用者のホームのフォルダ
+	RW      bool   // 今いるフォルダに書き込めるようにする
+	// StateDir は moatly の置き場所（~/.local/share/moatly）。会話の履歴などを置く
+	StateDir string
+	// Protected は、作業フォルダと重なってはいけないフォルダ（moatly の設定・データの置き場所。実体のパス）
+	Protected []string
+}
+
+// Mount はホストのフォルダをコンテナの中に見せる指定。
+type Mount struct {
+	Source   string
+	Target   string
+	ReadOnly bool
+}
+
+// Spec は柵の中で起動するときの計画。
+type Spec struct {
+	Mounts   []Mount
+	Networks []string
+	// SessionDir は、このフォルダ用の会話の履歴の置き場所（ホスト側）
+	SessionDir string
+
+	DropAllCapabilities bool // すべての capability を落とす
+	NoNewPrivileges     bool // setuid などで権限を上げられない
+	ReadOnlyRoot        bool // イメージ側（ルートのファイルシステム）は書き換えられない
+}
+
+// MountAt はコンテナの中の path へのマウントを探す。
+func (s Spec) MountAt(target string) (Mount, bool) {
+	for _, m := range s.Mounts {
+		if m.Target == target {
+			return m, true
+		}
+	}
+	return Mount{}, false
+}
+
+// Plan は計画を立てる。
+func Plan(in Input) (Spec, error) {
+	for _, p := range in.Protected {
+		if overlaps(filepath.Clean(in.WorkDir), filepath.Clean(p)) {
+			// 見せない: キーが読め、--rw なら設定を書き換えて次の起動で柵を広げられる
+			return Spec{}, fmt.Errorf("%w: %s holds or is inside %s", ErrWorkDirHoldsMoatly, in.WorkDir, p)
+		}
+	}
+	if tooBroad(in.WorkDir, in.Home) {
+		return Spec{}, fmt.Errorf("%w: %s", ErrWorkDirTooBroad, in.WorkDir)
+	}
+	return Spec{
+		Mounts: []Mount{
+			{Source: in.WorkDir, Target: "/work", ReadOnly: !in.RW},
+		},
+		Networks:            []string{NetworkInternal},
+		SessionDir:          sessionDir(in.StateDir, in.WorkDir),
+		DropAllCapabilities: true,
+		NoNewPrivileges:     true,
+		ReadOnlyRoot:        true,
+	}, nil
+}
+
+// tooBroad は、dir がホームのフォルダそのもの、またはホームを含む上のフォルダ（/ も含む）か。
+func tooBroad(dir, home string) bool {
+	dir, home = filepath.Clean(dir), filepath.Clean(home)
+	if dir == home || dir == "/" {
+		return true
+	}
+	return strings.HasPrefix(home, dir+"/")
+}
+
+// overlaps は、a と b が同じか、一方がもう一方の下にあるか。
+func overlaps(a, b string) bool {
+	return a == b || strings.HasPrefix(b, strings.TrimSuffix(a, "/")+"/") || strings.HasPrefix(a, b+"/")
+}
+
+// sessionDir は、フォルダの場所ごとの会話の履歴の置き場所。
+// 人が見て分かるようにフォルダ名を先頭に付け、同じ名前の別のフォルダと混ざらないよう場所から作った識別子を足す。
+func sessionDir(stateDir, workDir string) string {
+	workDir = filepath.Clean(workDir)
+	sum := sha256.Sum256([]byte(workDir))
+	return filepath.Join(stateDir, "sessions", filepath.Base(workDir)+"-"+hex.EncodeToString(sum[:])[:12])
+}

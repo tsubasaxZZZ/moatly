@@ -1,0 +1,310 @@
+package cli
+
+// テストリスト（moatly config: 見るだけ）
+//   [x] ファイルの場所（設定ファイル・プロファイル・エージェント・置き場所）を ~ で短くして出す。設定ファイルがなければ (not found; defaults are used)
+//   [x] プロファイルのフォルダの行に、使える名前を出す（なければ none）
+//   [x] エージェントのフォルダの行に、組み込みの名前と、自作の名前を出す
+//   [x] 値の行は、名前・値・出どころ。出どころの設定ファイルのパスは ~ で短くする
+//   [x] 空の値は (none)
+//   [x] runtime が auto なら、見つかったランタイムを括弧で添える（見つからなければ not found）
+//   [x] llm.key は not set / set / 権限が広ければ chmod 600 の案内。出どころはキーのファイルの場所。中身は読まない
+//   [x] llm.key がふつうのファイルでない（リンクなど）なら、そう出す
+//   [x] llm.key を確かめられない（Lstat のほかのエラー）なら、not set と言わずにエラーを出す
+//   [x] 最後に、値の変え方（設定ファイルを直す。柵を広げる値はそこでだけ）を出す
+//   [x] --json は {"files": {...}, "values": [{"name","value","source"}]}
+//   - 設定ファイルが正しくなければエラー（config.Effective のエラーをそのまま返す。最初から通るので書かない）
+//   [x] moatly config・moatly config --json はサブコマンドが先に取る（起動しない）
+
+import (
+	"encoding/json"
+	"errors"
+	"github.com/tsubasaxZZZ/moatly/internal/launch"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"reflect"
+	"strings"
+	"testing"
+)
+
+// configHost は、一時のホームを使う moatly config の外の世界。ランタイムは podman が見つかる。
+func configHost(t *testing.T) ConfigHost {
+	t.Helper()
+	home := t.TempDir()
+	return ConfigHost{
+		Getenv:      func(string) string { return "" },
+		Home:        home,
+		Lstat:       os.Lstat,
+		FindRuntime: func(string) (string, error) { return "podman", nil },
+	}
+}
+
+// showConfig は moatly config の文字の出力を返す。
+func showConfig(t *testing.T, h ConfigHost) string {
+	t.Helper()
+	var out strings.Builder
+	if err := ShowConfig(h, &out, false); err != nil {
+		t.Fatal(err)
+	}
+	return out.String()
+}
+
+// line は、prefix で始まる行を返す。
+func line(t *testing.T, out, prefix string) string {
+	t.Helper()
+	for _, l := range strings.Split(out, "\n") {
+		if strings.HasPrefix(l, prefix) {
+			return l
+		}
+	}
+	t.Fatalf("%q で始まる行がない:\n%s", prefix, out)
+	return ""
+}
+
+func TestShowConfig_ファイルの場所を短くして出す(t *testing.T) {
+	out := showConfig(t, configHost(t))
+	for prefix, want := range map[string][]string{
+		"Settings file": {"~/.config/moatly/config.yaml", "(not found; defaults are used)"},
+		"Profiles":      {"~/.config/moatly/profiles/"},
+		"Agents":        {"~/.config/moatly/agents/"},
+		"Data":          {"~/.local/share/moatly"},
+	} {
+		got := strings.Fields(line(t, out, prefix+" "))
+		joined := strings.Join(got, " ")
+		for _, w := range want {
+			if !strings.Contains(joined, w) {
+				t.Errorf("%s の行 = %q, want %q を含む", prefix, joined, w)
+			}
+		}
+	}
+}
+
+// put は、一時のホームの下にファイルを置く。
+func put(t *testing.T, h ConfigHost, rel, body string, mode fs.FileMode) string {
+	t.Helper()
+	p := filepath.Join(h.Home, rel)
+	if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(p, []byte(body), mode); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(p, mode); err != nil {
+		t.Fatal(err)
+	}
+	return p
+}
+
+func TestShowConfig_プロファイルの行に使える名前を出す(t *testing.T) {
+	h := configHost(t)
+	if got := line(t, showConfig(t, h), "Profiles "); !strings.HasSuffix(got, "(available: none)") {
+		t.Errorf("Profiles の行 = %q, want (available: none)", got)
+	}
+	put(t, h, ".config/moatly/profiles/redhat.yaml", "egress: []\n", 0o644)
+	put(t, h, ".config/moatly/profiles/docs.yaml", "egress: []\n", 0o644)
+	if got := line(t, showConfig(t, h), "Profiles "); !strings.HasSuffix(got, "(available: docs, redhat)") {
+		t.Errorf("Profiles の行 = %q, want (available: docs, redhat)", got)
+	}
+}
+
+func TestShowConfig_エージェントの行に組み込みと自作の名前を出す(t *testing.T) {
+	h := configHost(t)
+	if got := line(t, showConfig(t, h), "Agents "); !strings.HasSuffix(got, "(built in: goose)") {
+		t.Errorf("Agents の行 = %q, want (built in: goose)", got)
+	}
+	put(t, h, ".config/moatly/agents/mine.yaml", "name: mine\n", 0o644)
+	if got := line(t, showConfig(t, h), "Agents "); !strings.HasSuffix(got, "(built in: goose; yours: mine)") {
+		t.Errorf("Agents の行 = %q, want (built in: goose; yours: mine)", got)
+	}
+}
+
+func TestShowConfig_値の行は名前と値と出どころ(t *testing.T) {
+	h := configHost(t)
+	put(t, h, ".config/moatly/config.yaml", "llm:\n  context: 65536\n", 0o644)
+	h.Getenv = func(k string) string {
+		if k == "MOATLY_LLM_MODEL" {
+			return "llama3"
+		}
+		return ""
+	}
+	out := showConfig(t, h)
+	for name, want := range map[string][]string{
+		"llm.url":     {"llm.url", "http://localhost:11434/v1", "default"},
+		"llm.model":   {"llm.model", "llama3", "MOATLY_LLM_MODEL"},
+		"llm.context": {"llm.context", "65536", "~/.config/moatly/config.yaml"},
+	} {
+		if got := strings.Fields(line(t, out, name+" ")); strings.Join(got, " ") != strings.Join(want, " ") {
+			t.Errorf("%s の行 = %q, want %q", name, got, want)
+		}
+	}
+	if strings.Contains(out, "(not found") {
+		t.Errorf("設定ファイルがあるのに not found と出る:\n%s", out)
+	}
+}
+
+func TestShowConfig_空の値はnoneと出す(t *testing.T) {
+	out := showConfig(t, configHost(t))
+	for _, name := range []string{"profiles", "remote_approved"} {
+		if got := strings.Fields(line(t, out, name+" ")); strings.Join(got, " ") != name+" (none) default" {
+			t.Errorf("%s の行 = %q", name, got)
+		}
+	}
+}
+
+func TestShowConfig_runtimeがautoなら見つかったランタイムを添える(t *testing.T) {
+	h := configHost(t)
+	if got := strings.Join(strings.Fields(line(t, showConfig(t, h), "runtime ")), " "); got != "runtime auto (podman) default" {
+		t.Errorf("runtime の行 = %q", got)
+	}
+	h.FindRuntime = func(string) (string, error) { return "", errors.New("container runtime not found") }
+	if got := strings.Join(strings.Fields(line(t, showConfig(t, h), "runtime ")), " "); got != "runtime auto (not found) default" {
+		t.Errorf("runtime の行 = %q", got)
+	}
+}
+
+// keyLine は llm.key の行を、空白を 1 つに詰めて返す。
+func keyLine(t *testing.T, h ConfigHost) string {
+	t.Helper()
+	return strings.Join(strings.Fields(line(t, showConfig(t, h), "llm.key ")), " ")
+}
+
+func TestShowConfig_llmkeyは有無だけを出しキーの場所を出どころにする(t *testing.T) {
+	h := configHost(t)
+	const where = "~/.local/share/moatly/llm/key"
+	if got := keyLine(t, h); got != "llm.key not set "+where {
+		t.Errorf("llm.key の行 = %q", got)
+	}
+	put(t, h, ".local/share/moatly/llm/key", "sk-dummy-config", 0o600)
+	out := showConfig(t, h)
+	if got := keyLine(t, h); got != "llm.key set "+where {
+		t.Errorf("llm.key の行 = %q", got)
+	}
+	if strings.Contains(out, "sk-dummy") {
+		t.Errorf("キーの中身が出た:\n%s", out)
+	}
+	// llm.key は llm.context のすぐあと
+	if i, j := strings.Index(out, "llm.context "), strings.Index(out, "llm.key "); j < i {
+		t.Errorf("llm.key が llm.context より前:\n%s", out)
+	}
+}
+
+func TestShowConfig_llmkeyの権限が広ければchmod600を案内する(t *testing.T) {
+	h := configHost(t)
+	p := put(t, h, ".local/share/moatly/llm/key", "sk-dummy-config", 0o644)
+	want := "llm.key set (mode 0644; run chmod 600 " + p + ") ~/.local/share/moatly/llm/key"
+	if got := keyLine(t, h); got != want {
+		t.Errorf("llm.key の行 = %q, want %q", got, want)
+	}
+}
+
+func TestShowConfig_llmkeyがふつうのファイルでなければそう出す(t *testing.T) {
+	h := configHost(t)
+	target := put(t, h, "elsewhere", "sk-dummy-config", 0o600)
+	link := filepath.Join(h.Home, ".local/share/moatly/llm/key")
+	if err := os.MkdirAll(filepath.Dir(link), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(target, link); err != nil {
+		t.Fatal(err)
+	}
+	want := "llm.key not a regular file (remove it, then run moatly login llm) ~/.local/share/moatly/llm/key"
+	if got := keyLine(t, h); got != want {
+		t.Errorf("llm.key の行 = %q, want %q", got, want)
+	}
+}
+
+func TestShowConfig_llmkeyを確かめられなければnotsetと言わない(t *testing.T) {
+	h := configHost(t)
+	h.Lstat = func(p string) (fs.FileInfo, error) {
+		if strings.HasSuffix(p, filepath.Join("llm", "key")) {
+			return nil, &fs.PathError{Op: "lstat", Path: p, Err: fs.ErrPermission}
+		}
+		return os.Lstat(p)
+	}
+	if got := keyLine(t, h); !strings.HasPrefix(got, "llm.key unknown (") || !strings.Contains(got, "permission denied") {
+		t.Errorf("llm.key の行 = %q, want unknown (... permission denied)", got)
+	}
+}
+
+func TestShowConfig_最後に値の変え方を出す(t *testing.T) {
+	const want = "\n\nTo change a value, edit the settings file. Fields that widen the\nsandbox (profiles, workdir, remote_approved) can be set only there.\n"
+	if out := showConfig(t, configHost(t)); !strings.HasSuffix(out, want) {
+		t.Errorf("最後が違う:\n%s", out)
+	}
+}
+
+func TestShowConfig_jsonはfilesとvaluesを出す(t *testing.T) {
+	h := configHost(t)
+	cfg := put(t, h, ".config/moatly/config.yaml", "llm:\n  context: 65536\n", 0o644)
+	var out strings.Builder
+	if err := ShowConfig(h, &out, true); err != nil {
+		t.Fatal(err)
+	}
+	var got struct {
+		Files  map[string]any `json:"files"`
+		Values []struct {
+			Name, Value, Source string
+		} `json:"values"`
+	}
+	if err := json.Unmarshal([]byte(out.String()), &got); err != nil {
+		t.Fatalf("JSON でない: %v\n%s", err, out.String())
+	}
+	dir := filepath.Dir(cfg)
+	wantFiles := map[string]any{
+		"settings":           cfg,
+		"settings_found":     true,
+		"profiles":           filepath.Join(dir, "profiles"),
+		"profiles_available": []any{},
+		"agents":             filepath.Join(dir, "agents"),
+		"agents_built_in":    []any{"goose"},
+		"agents_yours":       []any{},
+		"data":               filepath.Join(h.Home, ".local/share/moatly"),
+	}
+	if !reflect.DeepEqual(got.Files, wantFiles) {
+		t.Errorf("files =\n%v\nwant\n%v", got.Files, wantFiles)
+	}
+	names := []string{}
+	for _, v := range got.Values {
+		names = append(names, v.Name)
+	}
+	if want := []string{"llm.url", "llm.model", "llm.context", "llm.key", "runtime", "agent", "workdir", "profiles", "remote_approved"}; !reflect.DeepEqual(names, want) {
+		t.Errorf("values の名前 = %v, want %v", names, want)
+	}
+	// 出どころのパスは短くしない（スクリプトで使えるように）。空の値は空のまま
+	if v := got.Values[2]; v.Value != "65536" || v.Source != cfg {
+		t.Errorf("llm.context = %+v", v)
+	}
+	if v := got.Values[8]; v.Value != "" || v.Source != "default" {
+		t.Errorf("remote_approved = %+v", v)
+	}
+}
+
+// runConfigCmd は、args でコマンドを実行し、config に渡された --json を返す。起動が呼ばれたら失敗にする。
+func runConfigCmd(t *testing.T, args ...string) (jsonOut, called bool, err error) {
+	t.Helper()
+	cmd := NewCommand(func(launch.Options) error {
+		t.Fatalf("起動が呼ばれた: %q", args)
+		return nil
+	}, func(bool) error { return nil })
+	AddConfig(cmd, func(j bool) error {
+		jsonOut, called = j, true
+		return nil
+	})
+	cmd.SetOut(&strings.Builder{})
+	cmd.SetErr(&strings.Builder{})
+	cmd.SetArgs(args)
+	err = cmd.Execute()
+	return jsonOut, called, err
+}
+
+func TestAddConfig_configはサブコマンドが先に取る(t *testing.T) {
+	if j, called, err := runConfigCmd(t, "config"); err != nil || !called || j {
+		t.Errorf("config: called = %v, json = %v, err = %v", called, j, err)
+	}
+	if j, called, err := runConfigCmd(t, "config", "--json"); err != nil || !called || !j {
+		t.Errorf("config --json: called = %v, json = %v, err = %v", called, j, err)
+	}
+	if _, _, err := runConfigCmd(t, "config", "llm.url"); err == nil {
+		t.Error("config に引数を付けてもエラーにならない（値を変えるコマンドはない）")
+	}
+}

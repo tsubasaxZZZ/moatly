@@ -1,0 +1,42 @@
+# agent（goose）と汎用のツール。ツールはすべてビルド時に入れる（実行中は internal ネットワークなので入れられない）
+# 用途ごとのツールはプロファイル（packages・tools・containerfile）で、このイメージに重ねる
+# ベースイメージはタグに加えて manifest list の digest（amd64・arm64 を含む）で固定する。上げるときは両方を書き換える
+FROM registry.fedoraproject.org/fedora:44@sha256:9d1f283ffdc69d178a94530f56aa5933c87179e457cfbd626c76ea5ca80546a1
+
+RUN dnf install -y --setopt=install_weak_deps=False \
+      python3 jq ripgrep git-core less findutils tar bzip2 gzip file procps-ng curl-minimal \
+ && dnf clean all
+
+# 外部のバイナリはバージョンとチェックサムを固定する（中身が変わったらビルドを止める）
+# アーキテクチャ（amd64・arm64）ごとに URL と SHA256 を持ち、作るイメージのアーキテクチャで選ぶ。
+# TARGETARCH は Podman（buildah）と Docker の BuildKit が入れる。Docker の古いビルダーでは空なので uname -m で補う。
+# goose: 版付きのリリース（GOOSE_VERSION）から取る。SHA256 は配布元のリリースの digest と照合済み
+ARG TARGETARCH
+RUN set -eu; cd /tmp; GOOSE_VERSION=v1.61.1; \
+    case "${TARGETARCH:-$(uname -m)}" in \
+      amd64|x86_64) \
+        GOOSE_URL=https://github.com/aaif-goose/goose/releases/download/${GOOSE_VERSION}/goose-x86_64-unknown-linux-gnu.tar.bz2; \
+        GOOSE_SHA256=34cd9a484a15564d3f462843359d24e4964ae328be3625024003d29f318e586c ;; \
+      arm64|aarch64) \
+        GOOSE_URL=https://github.com/aaif-goose/goose/releases/download/${GOOSE_VERSION}/goose-aarch64-unknown-linux-gnu.tar.bz2; \
+        GOOSE_SHA256=57a5480c7d71c49fb1e1153bb24f08511c2b58cb467babd7659b7020967a4067 ;; \
+      *) echo "unsupported architecture: ${TARGETARCH:-$(uname -m)} (supported: amd64, arm64)" >&2; exit 1 ;; \
+    esac; \
+    curl -sSLf -o goose.tar.bz2 "$GOOSE_URL" && echo "$GOOSE_SHA256  goose.tar.bz2" | sha256sum -c - \
+ && tar xjf goose.tar.bz2 ./goose && install -m 755 goose /usr/local/bin/goose \
+ && rm -rf /tmp/*
+
+RUN useradd -m -u 1000 agent \
+ && install -d -o agent -g agent /home/agent/.local/share/goose /home/agent/.local/state/goose /work \
+ && install -d -o root -g root -m 755 /home/agent/.config/goose
+
+# goose の設定（~/.config/goose/config.yaml）は moatly が起動のたびに作り、読み取り専用でマウントする。
+# フォルダは root 所有にして、agent からは設定を足せないようにする（拡張機能を勝手に足させない）
+
+# プロキシの環境変数（moatly-proxy 経由・moatly-llm へは直接）は moatly が起動のたびに渡す
+ENV GOOSE_DISABLE_KEYRING=1
+
+USER agent
+# 起動する命令はエージェントの定義が決める（moatly が渡す）
+WORKDIR /work
+CMD ["bash"]

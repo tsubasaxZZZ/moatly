@@ -1,0 +1,20 @@
+# LLM への中継（moatly-llm）。同じイメージを前と後ろの 2 つのコンテナで動かし、unix ソケットでつなぐ（LLM_ROLE で選ぶ）。
+# 前（front）: エージェントの内側のネットワークで :11434 を受け、ソケットへ流すだけ（front.go）。キー・宛先を持たない。
+# 後ろ（back）: ソケットだけで待ち受け、推論に要るパスだけを通し、本文の model を設定の値に書き換え、
+# LLM のサーバーに外を取りに行かせる入力を拒む（relay.go）。宛先は起動時に環境変数で、API キーはファイルで受け取る。
+# 標準ライブラリだけの Go のプログラムを、ビルドの段で作って小さい土台に置く。
+# どちらの土台も、タグに加えて manifest list の digest（amd64・arm64 を含む）で固定する
+FROM docker.io/library/golang:1.26-alpine@sha256:ecb67f987aa1a57794c91d19ade7ae0209f2f0f5496aaef9e6ae85ddf92d02ab AS build
+WORKDIR /src
+COPY *.go ./
+# 依存は無い（標準ライブラリだけ）。ダウンロードしないよう、ツールチェーンも手元のものだけを使う
+ENV CGO_ENABLED=0 GOTOOLCHAIN=local GOFLAGS=-mod=mod
+RUN go mod init moatly-llm && go build -trimpath -ldflags='-s -w' -o /moatly-llm .
+
+# 証明書（/etc/ssl/certs）だけがある土台。シェルは無い。
+# root で動かす（キーのファイルはコンテナの中で root のもので 0600。前と後ろが同じ uid なのでソケットにつなげる。capability はすべて外す）
+FROM gcr.io/distroless/static-debian12:latest@sha256:d75cdd72874d4790092fcb1b058493ecf6bb5bf2b2b897045b00ff01d91843f2
+COPY --from=build /moatly-llm /moatly-llm
+# 前の中継だけが待ち受ける（後ろは TCP のポートを開けない）
+EXPOSE 11434
+ENTRYPOINT ["/moatly-llm"]

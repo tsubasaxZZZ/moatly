@@ -1,0 +1,10 @@
+# 外への唯一の出口。許可リストにあるホストの 443 番への CONNECT だけを通す。
+# 許可リストは起動のときに環境変数で受け取る（entrypoint.sh）。初期値は空で、どこにも出さない
+# タグに加えて manifest list の digest（amd64・arm64 を含む）で固定する
+FROM docker.io/library/alpine:3.22@sha256:49340b346798875b5592e5d420241f2f9cfba5f47e62ebb1446a1b34734e898f
+RUN apk add --no-cache tinyproxy
+COPY tinyproxy.conf /etc/tinyproxy/
+COPY --chmod=755 entrypoint.sh /usr/local/bin/entrypoint.sh
+USER tinyproxy
+EXPOSE 8888
+ENTRYPOINT ["/usr/local/bin/entrypoint.sh"]

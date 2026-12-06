@@ -1,0 +1,21 @@
+# moatly が起動のたびに作る goose の設定（読み取り専用でマウントされる）。
+{{- if eq .Mode "ollama" }}
+GOOSE_PROVIDER: ollama
+OLLAMA_HOST: {{ .BaseURL }}
+GOOSE_INPUT_LIMIT: {{ .Context }}
+{{- else if eq .Mode "openai" }}
+GOOSE_PROVIDER: openai
+OPENAI_HOST: {{ .BaseURL }}
+OPENAI_BASE_PATH: v1/chat/completions
+{{- end }}
+GOOSE_MODEL: {{ printf "%q" .Model }}
+GOOSE_CONTEXT_LIMIT: {{ .Context }}
+GOOSE_MODE: auto
+GOOSE_TELEMETRY_ENABLED: false
+extensions:
+  developer:
+    type: builtin
+    name: developer
+    enabled: true
+    bundled: true
+    timeout: 300

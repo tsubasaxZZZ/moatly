@@ -1,0 +1,11 @@
+{
+  "name": "moatly",
+  "description": "Skill for Claude Code to install and set up moatly safely, following docs/setup-for-agents.md.",
+  "author": {
+    "name": "tsubasaxZZZ",
+    "url": "https://github.com/tsubasaxZZZ"
+  },
+  "homepage": "https://github.com/tsubasaxZZZ/moatly",
+  "repository": "https://github.com/tsubasaxZZZ/moatly",
+  "license": "Apache-2.0"
+}

@@ -1,0 +1,496 @@
+package launch
+
+// テストリスト（Run: 部品をつないで、柵の中でエージェントを起動する。ランタイムは偽物）
+//   [x] 最後にランタイムを exec し、作業フォルダを /work に読み取り専用でマウントし、エージェントの命令を渡す
+//   [x] --rw（または設定の workdir: rw）なら /work に書ける
+//   [x] 作業フォルダはシンボリックリンクを解決した実体のパスでマウントする
+//   [x] ホームで起動したら、常に止める。案内は「プロジェクトのフォルダで動かす」だけで --force は出さない（設定・データの置き場所をホームの外に置いたときも）
+//   [x] 作業フォルダが設定の置き場所（~/.config/moatly・XDG_CONFIG_HOME・MOATLY_CONFIG のフォルダ）やデータの置き場所（~/.local/share/moatly・XDG_DATA_HOME）と同じ・中・親なら止める。リンクから入っても、置き場所がリンクの先でも
+//   [x] ホームを指すシンボリックリンクのフォルダでも止める
+//   [x] 会話の履歴（state）と設定（読み取り専用）をマウントする。同じフォルダなら同じ場所
+//   → ツールの状態（~/.omc など）のマウントは、プロファイルの state に移した（state_test.go）
+//   [x] エージェントの環境変数にプロキシの変数が入る
+//   [x] --shell なら bash、--shell -c なら bash -c '<cmd>'
+//   [x] エージェントの名前とその引数を渡せる（引数は定義の命令のあとに足す）
+//   [x] プロファイルの egress だけを proxy の許可リスト（MOATLY_EGRESS）にする。なければ空
+//   [x] proxy に internal のサブネットを渡す
+//   [x] LLM の後ろの中継に宛先（ホストへの名前・Host ヘッダー・mode）と model を渡す。capability は足さない
+//   [x] LLM に届かなければ、openai とみなさずに止める（2026-12-06 に変えた。前は警告を出して openai とみなした）
+//   [x] イメージを作るときは、その案内を標準エラーに出す
+//   [x] API キーのフォルダ（<置き場所>/llm）を後ろの中継にだけ読み取り専用でマウントする。エージェント・proxy・前の中継には渡らない
+//   [x] キーがまだ無くても、フォルダ（0700）を作ってマウントする（起動のあとに moatly login llm で置いたキーも見える）
+//   [x] キーのフォルダがシンボリックリンクなら止める（リンクの先をマウントしない）
+//   [x] API キーのファイルの権限が広ければ、chmod の案内付きで止める
+//   [x] 外の LLM が承認されていなければ止める
+//   [x] ランタイムにつながらなければ、次にやること（podman machine start）を示して止める
+//   [x] 設定の runtime が podman・docker 以外なら止める
+//   [x] ローカルの rootless の Podman（podman info が Rootless=true・ServiceIsRemote=false）なら、エージェントにだけ keep-id を付ける（中継には付けない）
+//   [x] rootful・リモート（Mac の Podman machine）なら keep-id を付けない
+//   [x] Docker なら podman info を見ず、keep-id を付けない
+
+import (
+	"errors"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+	"testing/fstest"
+	"time"
+
+	"github.com/tsubasaxZZZ/moatly/internal/config"
+	"github.com/tsubasaxZZZ/moatly/internal/runtime"
+)
+
+// testHost は、一時のフォルダと偽物のランタイムで Run を動かすための準備。
+type testHost struct {
+	t         *testing.T
+	home      string
+	work      string
+	env       map[string]string
+	fake      *fakeEngine
+	execArgs  []string
+	ollama    bool
+	ollamaErr error
+	stderr    strings.Builder
+	exitCode  int       // エージェント（ランタイムの子のプロセス）の終了コード
+	onExec    func()    // エージェントが動いているあいだに確かめること
+	now       time.Time // Host.Now が返す時刻
+}
+
+func newTestHost(t *testing.T) *testHost {
+	t.Helper()
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := &testHost{t: t, home: filepath.Join(root, "home"), env: map[string]string{}, fake: newFake(), ollama: true, now: day0}
+	h.work = filepath.Join(h.home, "cases", "case1")
+	if err := os.MkdirAll(h.work, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	h.fake.replies["network inspect"] = "true 10.89.0.0/24"
+	return h
+}
+
+func (h *testHost) writeConfig(yaml string) {
+	h.t.Helper()
+	p := filepath.Join(h.home, ".config", "moatly", "config.yaml")
+	if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
+		h.t.Fatal(err)
+	}
+	if err := os.WriteFile(p, []byte(yaml), 0o600); err != nil {
+		h.t.Fatal(err)
+	}
+}
+
+func (h *testHost) writeProfile(name, yaml string) {
+	h.t.Helper()
+	p := filepath.Join(h.home, ".config", "moatly", "profiles", name+".yaml")
+	if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
+		h.t.Fatal(err)
+	}
+	if err := os.WriteFile(p, []byte(yaml), 0o600); err != nil {
+		h.t.Fatal(err)
+	}
+}
+
+func (h *testHost) host() Host {
+	return Host{
+		Getenv:  func(k string) string { return h.env[k] },
+		Home:    h.home,
+		WorkDir: h.work,
+		Find: func(name string) (runtime.Found, error) {
+			if name != "" && name != "podman" {
+				return runtime.Found{}, runtime.ErrRuntimeNotFound
+			}
+			return runtime.Found{Name: "podman", Path: "/opt/podman/bin/podman", Runtime: runtime.Podman{}}, nil
+		},
+		Engine: func(runtime.Found) Engine { return h.fake },
+		Exec: func(path string, args []string) (int, error) {
+			h.execArgs = append([]string{path}, args...)
+			if h.onExec != nil {
+				h.onExec()
+			}
+			return h.exitCode, nil
+		},
+		IsOllama: func(string) (bool, error) { return h.ollama, h.ollamaErr },
+		Defs: fstest.MapFS{
+			"agent/Containerfile": {Data: []byte("FROM fedora")},
+			"proxy/Containerfile": {Data: []byte("FROM alpine")},
+			"llm/Containerfile":   {Data: []byte("FROM nginx")},
+		},
+		Stderr: &h.stderr,
+		Now:    func() time.Time { return h.now },
+	}
+}
+
+func (h *testHost) run(opts Options) error { return Run(opts, h.host()) }
+
+func (h *testHost) mustRun(opts Options) []string {
+	h.t.Helper()
+	if err := h.run(opts); err != nil {
+		h.t.Fatalf("Run() error = %v", err)
+	}
+	if h.execArgs == nil {
+		h.t.Fatal("exec されなかった")
+	}
+	return h.execArgs
+}
+
+// serviceRun は、出口のコンテナ name を起動した run の引数。
+func (h *testHost) serviceRun(name string) []string {
+	for _, c := range h.fake.calls {
+		if len(c) > 1 && c[0] == "run" && c[1] == "-d" && hasArgPair(c, "--name", name) {
+			return c
+		}
+	}
+	h.t.Fatalf("%s を起動していない: %q", name, h.fake.calls)
+	return nil
+}
+
+// withoutRelabel は、--mount の値から SELinux のラベルの付け直しの指定を除く（それは runtime のテストで確かめる）。
+func withoutRelabel(v string) string { return strings.TrimSuffix(v, ",relabel=shared") }
+
+// hasArgPair は args の中に flag と value が並んでいるか。--mount の値はラベルの付け直しの指定を除いて比べる。
+func hasArgPair(args []string, flag, value string) bool {
+	for i := 0; i+1 < len(args); i++ {
+		if args[i] == flag && (args[i+1] == value || flag == "--mount" && withoutRelabel(args[i+1]) == value) {
+			return true
+		}
+	}
+	return false
+}
+
+func TestRun_作業フォルダを読み取り専用でworkにマウントしエージェントの命令でexecする(t *testing.T) {
+	h := newTestHost(t)
+	args := h.mustRun(Options{})
+	if args[0] != "/opt/podman/bin/podman" || args[1] != "run" {
+		t.Errorf("exec = %q, want podman run", args)
+	}
+	if !hasArgPair(args, "--mount", "type=bind,src="+h.work+",dst=/work,readonly") {
+		t.Errorf("exec = %q, want /work の読み取り専用のマウント", args)
+	}
+	if !slices.Equal(args[len(args)-3:], []string{AgentImage, "goose", "session"}) {
+		t.Errorf("exec = %q, want 最後が イメージ goose session", args)
+	}
+}
+
+func TestRun_rwなら作業フォルダに書ける(t *testing.T) {
+	h := newTestHost(t)
+	if args := h.mustRun(Options{RW: true}); !hasArgPair(args, "--mount", "type=bind,src="+h.work+",dst=/work") {
+		t.Errorf("exec = %q, want 書けるマウント", args)
+	}
+	h = newTestHost(t)
+	h.writeConfig("workdir: rw\n")
+	if args := h.mustRun(Options{}); !hasArgPair(args, "--mount", "type=bind,src="+h.work+",dst=/work") {
+		t.Errorf("exec = %q, want 設定の workdir: rw で書けるマウント", args)
+	}
+}
+
+func TestRun_作業フォルダはシンボリックリンクを解決した実体のパスでマウントする(t *testing.T) {
+	h := newTestHost(t)
+	link := filepath.Join(filepath.Dir(h.home), "link")
+	if err := os.Symlink(h.work, link); err != nil {
+		t.Fatal(err)
+	}
+	real := h.work
+	h.work = link
+	if args := h.mustRun(Options{}); !hasArgPair(args, "--mount", "type=bind,src="+real+",dst=/work,readonly") {
+		t.Errorf("exec = %q, want 実体のパス %s", args, real)
+	}
+}
+
+func TestRun_ホームで起動したら常に止まり案内にforceは無い(t *testing.T) {
+	h := newTestHost(t)
+	h.work = h.home
+	// 既定の置き場所（~/.config/moatly など）はホームの中にあり、重なると別の理由で止まる。ここではホームの外に置く
+	outside := filepath.Dir(h.home)
+	h.env["XDG_CONFIG_HOME"] = filepath.Join(outside, "xdg-config")
+	h.env["XDG_DATA_HOME"] = filepath.Join(outside, "xdg-data")
+	err := h.run(Options{})
+	if err == nil || !strings.Contains(err.Error(), "run it in a project folder") || strings.Contains(err.Error(), "--force") {
+		t.Errorf("Run() error = %v, want プロジェクトのフォルダの案内（--force なし）", err)
+	}
+	if h.execArgs != nil {
+		t.Error("止まらずに exec した")
+	}
+}
+
+func TestRun_ホームを指すシンボリックリンクのフォルダでも止まる(t *testing.T) {
+	h := newTestHost(t)
+	link := filepath.Join(filepath.Dir(h.home), "homelink")
+	if err := os.Symlink(h.home, link); err != nil {
+		t.Fatal(err)
+	}
+	h.work = link
+	if err := h.run(Options{}); err == nil {
+		t.Error("Run() error = nil, want 止まる")
+	}
+}
+
+func TestRun_会話の履歴と設定をマウントし同じフォルダなら同じ場所(t *testing.T) {
+	h := newTestHost(t)
+	first := h.mustRun(Options{})
+	stateMount := func(args []string) string {
+		for i := 0; i+1 < len(args); i++ {
+			if args[i] == "--mount" && strings.HasSuffix(withoutRelabel(args[i+1]), ",dst=/home/agent/.local/share/goose") {
+				return withoutRelabel(args[i+1])
+			}
+		}
+		return ""
+	}
+	if stateMount(first) == "" {
+		t.Fatalf("exec = %q, want 履歴のマウント", first)
+	}
+	if !strings.Contains(stateMount(first), filepath.Join(h.home, ".local", "share", "moatly", "sessions")) {
+		t.Errorf("履歴のマウント = %q, want ~/.local/share/moatly/sessions の下", stateMount(first))
+	}
+	hasConfig := false
+	for _, a := range first {
+		if strings.HasSuffix(withoutRelabel(a), ",dst=/home/agent/.config/goose/config.yaml,readonly") {
+			hasConfig = true
+		}
+	}
+	if !hasConfig {
+		t.Errorf("exec = %q, want 設定の読み取り専用のマウント", first)
+	}
+	h.execArgs = nil
+	if second := h.mustRun(Options{}); stateMount(second) != stateMount(first) {
+		t.Errorf("2 回目の履歴 = %q, want %q", stateMount(second), stateMount(first))
+	}
+}
+
+func TestRun_エージェントにプロキシの変数を渡す(t *testing.T) {
+	h := newTestHost(t)
+	args := h.mustRun(Options{})
+	if !hasArgPair(args, "-e", "HTTPS_PROXY=http://moatly-proxy:8888") || !hasArgPair(args, "-e", "NO_PROXY=moatly-llm,localhost,127.0.0.1") {
+		t.Errorf("exec = %q, want プロキシの変数", args)
+	}
+}
+
+func TestRun_shellならbashでshell_cならbash_c(t *testing.T) {
+	h := newTestHost(t)
+	args := h.mustRun(Options{Shell: true})
+	if args[len(args)-1] != "bash" || args[len(args)-2] != AgentImage {
+		t.Errorf("exec = %q, want イメージ bash", args)
+	}
+	h.execArgs = nil
+	args = h.mustRun(Options{Shell: true, HasCommand: true, ShellCommand: "echo hi"})
+	if !slices.Equal(args[len(args)-4:], []string{AgentImage, "bash", "-c", "echo hi"}) {
+		t.Errorf("exec = %q, want イメージ bash -c 'echo hi'", args)
+	}
+}
+
+func TestRun_エージェントの引数は定義の命令のあとに足す(t *testing.T) {
+	h := newTestHost(t)
+	args := h.mustRun(Options{Agent: "goose", AgentArgs: []string{"--resume"}})
+	if !slices.Equal(args[len(args)-4:], []string{AgentImage, "goose", "session", "--resume"}) {
+		t.Errorf("exec = %q", args)
+	}
+	if err := h.run(Options{Agent: "nope"}); err == nil || !strings.Contains(err.Error(), "goose") {
+		t.Errorf("知らないエージェント: error = %v, want 使える名前の一覧", err)
+	}
+}
+
+func TestRun_プロファイルのegressだけをproxyの許可リストにする(t *testing.T) {
+	h := newTestHost(t)
+	h.mustRun(Options{})
+	if p := h.serviceRun(ProxyContainer(testSet())); !hasArgPair(p, "-e", "MOATLY_EGRESS=") || !hasArgPair(p, "-e", "ALLOW_SUBNET=10.89.0.0/24") {
+		t.Errorf("proxy = %q, want 空の許可リストと internal のサブネット", p)
+	}
+	h = newTestHost(t)
+	h.writeProfile("docs", "egress: [docs.redhat.com:443]\n")
+	h.mustRun(Options{Profiles: []string{"docs"}})
+	if p := h.serviceRun(ProxyContainer(testSet("docs.redhat.com:443"))); !hasArgPair(p, "-e", "MOATLY_EGRESS=docs.redhat.com:443") {
+		t.Errorf("proxy = %q, want MOATLY_EGRESS=docs.redhat.com:443", p)
+	}
+}
+
+func TestRun_LLMの中継に宛先を渡す(t *testing.T) {
+	h := newTestHost(t)
+	h.mustRun(Options{})
+	llm := h.serviceRun(RelayBackContainer(testRelay.Hash()))
+	for _, want := range []string{"LLM_MODE=ollama", "LLM_UPSTREAM=http://host.containers.internal:11434", "LLM_HOST_HEADER=localhost:11434", "LLM_PREFIX=/v1", "LLM_MODEL=qwen3-coder:30b"} {
+		if !hasArgPair(llm, "-e", want) {
+			t.Errorf("llm = %q, want -e %s", llm, want)
+		}
+	}
+	// Go の中継は利用者を切り替えないので、capability を 1 つも足さない
+	if slices.Contains(llm, "--cap-add") {
+		t.Errorf("llm = %q, want --cap-add なし", llm)
+	}
+}
+
+func TestRun_LLMに届かなければopenaiとみなさずに止めてエージェントを起動しない(t *testing.T) {
+	h := newTestHost(t)
+	h.ollama, h.ollamaErr = false, errors.New("connection refused")
+	err := h.run(Options{})
+	if err == nil || !strings.Contains(err.Error(), "cannot reach http://localhost:11434") {
+		t.Errorf("Run = %v, want cannot reach", err)
+	}
+	if h.execArgs != nil {
+		t.Errorf("エージェントを起動した: %v", h.execArgs)
+	}
+}
+
+func TestRun_イメージを作るときはその案内を標準エラーに出す(t *testing.T) {
+	h := newTestHost(t)
+	h.fake.fails["image inspect"] = true
+	h.mustRun(Options{})
+	want := "Building image localhost/moatly-agent "
+	if !strings.Contains(h.stderr.String(), want) {
+		t.Errorf("stderr = %q, want %q", h.stderr.String(), want)
+	}
+}
+
+func TestRun_APIキーのフォルダを後ろの中継にだけ読み取り専用でマウントする(t *testing.T) {
+	h := newTestHost(t)
+	key := filepath.Join(h.home, ".local", "share", "moatly", "llm", "key")
+	if err := os.MkdirAll(filepath.Dir(key), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(key, []byte("sk-test"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	args := h.mustRun(Options{})
+	want := "type=bind,src=" + filepath.Dir(key) + ",dst=/run/secrets/llm,readonly"
+	if relay := h.serviceRun(RelayBackContainer(testRelay.Hash())); !hasArgPair(relay, "--mount", want) {
+		t.Errorf("llm = %q, want %s", relay, want)
+	}
+	for _, a := range append(append(args, h.serviceRun(ProxyContainer(testSet()))...), h.serviceRun(RelayContainer(testRelay.Hash()))...) {
+		if strings.Contains(a, "/run/secrets") || strings.Contains(a, filepath.Dir(key)) || strings.Contains(a, "sk-test") {
+			t.Errorf("エージェント・proxy・前の中継にキーが渡った: %q", a)
+		}
+	}
+}
+
+func TestRun_キーがまだ無くてもキーのフォルダを0700で作ってマウントする(t *testing.T) {
+	h := newTestHost(t)
+	dir := filepath.Join(h.home, ".local", "share", "moatly", "llm")
+	h.mustRun(Options{})
+	fi, err := os.Lstat(dir)
+	if err != nil || !fi.IsDir() || fi.Mode().Perm() != 0o700 {
+		t.Fatalf("Lstat(%s) = %v, %v, want 0700 のフォルダ", dir, fi, err)
+	}
+	if back := h.serviceRun(RelayBackContainer(testRelay.Hash())); !hasArgPair(back, "--mount", "type=bind,src="+dir+",dst=/run/secrets/llm,readonly") {
+		t.Errorf("back = %q, want キーのフォルダのマウント", back)
+	}
+}
+
+func TestRun_キーのフォルダがシンボリックリンクなら止めてエージェントを起動しない(t *testing.T) {
+	h := newTestHost(t)
+	target := filepath.Join(h.home, "elsewhere")
+	data := filepath.Join(h.home, ".local", "share", "moatly")
+	for _, d := range []string{target, data} {
+		if err := os.MkdirAll(d, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Symlink(target, filepath.Join(data, "llm")); err != nil {
+		t.Fatal(err)
+	}
+	err := h.run(Options{})
+	if err == nil || !strings.Contains(err.Error(), "symbolic link") {
+		t.Errorf("Run() error = %v, want symbolic link で止まる", err)
+	}
+	if h.execArgs != nil || h.fake.called("run -d") {
+		t.Errorf("起動した: exec %v", h.execArgs)
+	}
+}
+
+func TestRun_APIキーのファイルの権限が広ければchmodの案内付きで止まる(t *testing.T) {
+	h := newTestHost(t)
+	key := filepath.Join(h.home, ".local", "share", "moatly", "llm", "key")
+	if err := os.MkdirAll(filepath.Dir(key), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(key, []byte("sk-test"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.run(Options{}); err == nil || !strings.Contains(err.Error(), "chmod 600") {
+		t.Errorf("Run() error = %v, want chmod 600 の案内", err)
+	}
+}
+
+func TestRun_外のLLMが承認されていなければ止まる(t *testing.T) {
+	h := newTestHost(t)
+	h.writeConfig("llm:\n  url: https://api.example.com/v1\n")
+	if err := h.run(Options{}); !errors.Is(err, config.ErrRemoteNotApproved) {
+		t.Errorf("Run() error = %v, want ErrRemoteNotApproved", err)
+	}
+}
+
+func TestRun_ランタイムにつながらなければpodman_machine_startを案内する(t *testing.T) {
+	h := newTestHost(t)
+	h.fake.fails["version"] = true
+	err := h.run(Options{})
+	if err == nil || !strings.Contains(err.Error(), "podman machine start") {
+		t.Errorf("Run() error = %v, want podman machine start の案内", err)
+	}
+}
+
+func TestRun_runtimeがpodmanとdocker以外なら止まる(t *testing.T) {
+	h := newTestHost(t)
+	h.writeConfig("runtime: apple\n")
+	err := h.run(Options{})
+	if err == nil || !strings.Contains(err.Error(), "podman") {
+		t.Errorf("Run() error = %v, want podman か docker を使う案内", err)
+	}
+}
+
+func TestRun_作業フォルダがmoatlyの置き場所と重なれば止まる(t *testing.T) {
+	cases := map[string]func(h *testHost) string{
+		"ホーム（既定の置き場所を含む）": func(h *testHost) string { return h.home },
+		"~/.config/moatly": func(h *testHost) string { return filepath.Join(h.home, ".config", "moatly") },
+		"~/.config":        func(h *testHost) string { return filepath.Join(h.home, ".config") },
+		"~/.local/share/moatly/sessions": func(h *testHost) string {
+			return filepath.Join(h.home, ".local", "share", "moatly", "sessions")
+		},
+		"MOATLY_CONFIG のフォルダ": func(h *testHost) string {
+			d := filepath.Join(h.home, "cases", "conf")
+			h.env["MOATLY_CONFIG"] = filepath.Join(d, "config.yaml")
+			return d
+		},
+		"XDG_DATA_HOME の親": func(h *testHost) string {
+			h.env["XDG_DATA_HOME"] = filepath.Join(h.home, "cases", "data")
+			return filepath.Join(h.home, "cases")
+		},
+		"置き場所を指すリンク": func(h *testHost) string {
+			link := filepath.Join(h.home, "cases", "link")
+			if err := os.Symlink(filepath.Join(h.home, ".config", "moatly"), link); err != nil {
+				h.t.Fatal(err)
+			}
+			return link
+		},
+		"リンクの先にある XDG_DATA_HOME": func(h *testHost) string {
+			real := filepath.Join(h.home, "cases", "realdata")
+			if err := os.MkdirAll(real, 0o700); err != nil {
+				h.t.Fatal(err)
+			}
+			link := filepath.Join(filepath.Dir(h.home), "datalink")
+			if err := os.Symlink(real, link); err != nil {
+				h.t.Fatal(err)
+			}
+			h.env["XDG_DATA_HOME"] = link
+			return real
+		},
+	}
+	for name, setup := range cases {
+		h := newTestHost(t)
+		h.writeConfig("")
+		h.work = setup(h)
+		if err := os.MkdirAll(h.work, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		for _, rw := range []bool{false, true} {
+			err := h.run(Options{RW: rw})
+			if err == nil || !strings.Contains(err.Error(), "moatly") || strings.Contains(err.Error(), "--force") {
+				t.Errorf("%s (rw=%v): Run() error = %v, want 置き場所と重なるエラー（--force の案内なし）", name, rw, err)
+			}
+			if h.execArgs != nil {
+				t.Errorf("%s: 止まらずに exec した", name)
+			}
+		}
+	}
+}

@@ -1,0 +1,69 @@
+# Runs the integration tests (make integration) with rootless Podman inside a
+# Fedora 45 VM, started with KVM on the GitHub-hosted Linux runner.
+#
+# Why a VM: SELinux (enforcing), rootless Podman as Fedora ships it, and the
+# LLM on 127.0.0.1 (reached through pasta) behave differently on the runner's
+# own Ubuntu. The VM image is the Fedora Cloud Base Generic qcow2, pinned to one
+# release; scripts/ci-image.sh checks the GPG signature of its CHECKSUM and its
+# SHA256 every time, even when it comes from the cache. Only the qcow2 is
+# cached: the container images are built in the VM on every run, because a
+# cached image with the right label would be used without being rebuilt.
+# A stand-in Ollama (tests/fake-ollama.conf) listens on 127.0.0.1:11434 in the
+# VM; no real LLM is used.
+#
+# The integration tests cannot run here on macOS (Podman machine, Docker
+# Desktop): the macOS runners have no nested virtualization. Run them on your Mac.
+name: integration
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - "internal/**"
+      - "containers/**"
+      - "tests/**"
+      - "cmd/**"
+      - "go.mod"
+      - "go.sum"
+      - "scripts/ci-*.sh"
+      - ".github/workflows/integration.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  linux-vm:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          ls -l /dev/kvm
+
+      - name: Install QEMU
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q --no-install-recommends qemu-system-x86 qemu-utils genisoimage
+
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/moatly-ci
+          key: fedora-cloud-image-${{ hashFiles('scripts/ci-image.sh') }}
+
+      - name: Download and check the Fedora image
+        id: image
+        run: echo "path=$(scripts/ci-image.sh "$HOME/.cache/moatly-ci")" >> "$GITHUB_OUTPUT"
+
+      - name: make integration in the VM
+        env:
+          IMAGE: ${{ steps.image.outputs.path }}
+        run: scripts/ci-vm.sh "$IMAGE"

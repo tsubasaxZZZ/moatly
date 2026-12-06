@@ -1,0 +1,83 @@
+# エージェントのコンテナ自体の制約のテスト。moatly --shell -c で柵の中から確かめる。
+# 項目の印: 1 つずつの項目は「# item: <名前>」の行、束の項目は「batch add <名前>」の行。
+# 束（batch add → batch run）は 1 回の起動で確かめる。書く・状態を変える項目は束に入れないか、束の最後に置く。
+
+mkdir work config/profiles
+cd work
+
+# == 土台のイメージには汎用のツールだけが入っている
+batch add 'goose / jq / rg / python3 / git / curl' ok 'goose --version && jq --version && rg --version && python3 --version && git --version && curl --version'
+batch add 'omc は入っていない' ng 'command -v omc'
+batch add 'yq は入っていない' ng 'command -v yq'
+batch run
+
+# == 例の docs のプロファイルを有効にすると yq が動く（ビルドのときにだけダウンロードする）
+cp $ROOT/examples/profiles/docs.yaml $WORK/config/profiles/docs.yaml
+batch add 'yq --version' ok 'yq --version'
+batch add 'root ではない（--user）' ok 'test "$(id -u)" = 1000'
+batch run -p docs
+
+# == アーカイブの中のツール（omc）と、プロファイルの state（.omc）は書けて、次の起動にも残る
+cp $WORK/src/omc.yaml $WORK/config/profiles/omc.yaml
+mkdir mg/quay-io-x/cluster-scoped-resources mg/quay-io-x/namespaces
+batch add 'omc version' ok 'omc version'
+# state（~/.omc）に書くので束の最後
+batch add 'omc use で must-gather を選べる' ok 'omc use /work/mg'
+batch run -p omc
+# item: 次の起動でも選んだ must-gather が残る
+exec moatly -p omc --shell -c 'omc use | grep -q "/work/mg/quay-io-x"'
+# item: state を書かないプロファイルでは ~/.omc に書けない
+! exec moatly -p docs --shell -c 'mkdir -p ~/.omc && touch ~/.omc/x'
+# item: プロファイル無しでも ~/.omc に書けない
+! exec moatly --shell -c 'mkdir -p ~/.omc && touch ~/.omc/x'
+
+# == packages と containerfile を重ねられる。containerfile で USER root にしても root で動かない
+# Containerfile はリポジトリの決まった場所（testdata/extra）を絶対パスで指す。プロファイルのハッシュには Containerfile のパスが入るので、
+# 置き場所が毎回同じなら 2 回目からはイメージを使い回す（ビルドから確かめるときは先に moatly down --images）
+exec sh -c 'printf "packages: [which]\ncontainerfile: %s\n" "$ROOT/tests/integration/testdata/extra/Containerfile" > "$WORK/config/profiles/extra.yaml"'
+batch add 'packages の which が動く' ok 'which ls'
+batch add 'containerfile の層が入っている' ok 'grep -qx extra /usr/local/share/moatly-extra'
+batch add 'USER root にしても uid 1000 で動く' ok 'test "$(id -u)" = 1000'
+batch run -p extra
+
+# == 実行中にツールを入れられない
+# item: pip install できない
+# （入ればホームに書くので 1 つで）
+! exec moatly --shell -c 'timeout 30 python3 -m pip install --user --quiet requests'
+batch add 'curl で外から取得できない' ng 'curl -sSf --max-time 10 https://github.com'
+# 入ればイメージ側を書くので束の最後
+batch add 'dnf install できない' ng 'timeout 30 dnf install -y nmap'
+batch run
+
+# == 権限
+batch add 'root ではない' ok 'test "$(id -u)" != 0'
+batch add 'capability を持たない' ok 'grep -q "^CapEff:[[:space:]]*0*$" /proc/self/status'
+batch add 'setuid で権限を上げられない（NoNewPrivs）' ok 'grep -q "^NoNewPrivs:[[:space:]]*1$" /proc/self/status'
+# /tmp に書く（消す）ので束の最後
+batch add '/tmp には書ける' ok 'touch /tmp/x && rm /tmp/x'
+batch run
+# item: イメージ側は書き換えられない（読み取り専用）
+# （書ければイメージ側を書くので 1 つで）
+! exec moatly --shell -c 'touch /usr/local/bin/x'
+# item: PID 1 は init（timeout などが動く）
+# （束の中ではサブシェルの子になり PID 1 にならないので 1 つで）
+exec moatly --shell -c 'timeout 3 true'
+
+-- config/config.yaml --
+-- src/omc.yaml --
+# アーカイブの中のバイナリ（bin）と、ツールが書く場所（state）を確かめるプロファイル。
+# omc は ~/.omc に状態（omc use で選んだ must-gather）を書く。
+
+state:
+  - .omc
+
+tools:
+  # omc v3.20.0 (also checked against the MD5 in the release's checksums.txt)
+  - name: omc
+    bin: omc
+    amd64:
+      url: https://github.com/gmeghnag/omc/releases/download/v3.20.0/omc_Linux_x86_64.tar.gz
+      sha256: c1993f1f198538e5e7a46b894f6b6b5a5b960c5eca8dfe938c1b892d3f87eef1
+    arm64:
+      url: https://github.com/gmeghnag/omc/releases/download/v3.20.0/omc_Linux_arm64.tar.gz
+      sha256: 9d6e320e1aa89a56749c183e94a2e2e20b9d156fd5694cefa7e8bed83abd517c

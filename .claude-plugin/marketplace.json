@@ -1,0 +1,15 @@
+{
+  "name": "moatly",
+  "description": "Claude Code plugin for moatly: run an AI agent in a container with no route out except the LLM and the destinations you allow.",
+  "owner": {
+    "name": "tsubasaxZZZ",
+    "url": "https://github.com/tsubasaxZZZ"
+  },
+  "plugins": [
+    {
+      "name": "moatly",
+      "source": "./",
+      "description": "Skill for Claude Code to install and set up moatly safely, following docs/setup-for-agents.md."
+    }
+  ]
+}

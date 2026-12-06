@@ -1,0 +1,67 @@
+# GoReleaser (v2) settings. A pushed tag v* runs .github/workflows/release.yml, which
+# builds these, puts them on GitHub Releases and updates the Homebrew tap.
+# Check locally without publishing: goreleaser check && goreleaser release --snapshot --clean
+version: 2
+
+project_name: moatly
+
+# Under bin/, which git already ignores.
+dist: bin/dist
+
+builds:
+  - id: moatly
+    main: ./cmd/moatly
+    binary: moatly
+    env:
+      - CGO_ENABLED=0
+    goos: [darwin, linux]
+    goarch: [amd64, arm64]
+    flags: [-trimpath]
+    # main.version is what moatly --version prints (plain builds print "dev").
+    ldflags: ["-s -w -X main.version={{.Version}}"]
+    mod_timestamp: "{{ .CommitTimestamp }}"
+
+archives:
+  - id: moatly
+    ids: [moatly]
+    formats: [tar.gz]
+    # No version in the name, so install.sh can use releases/latest/download/<name>.
+    name_template: "{{ .ProjectName }}_{{ .Os }}_{{ .Arch }}"
+    files: [LICENSE, README.md]
+
+checksum:
+  name_template: checksums.txt
+  algorithm: sha256
+
+release:
+  github:
+    owner: tsubasaxZZZ
+    name: moatly
+
+changelog:
+  use: github
+
+homebrew_casks:
+  - name: moatly
+    ids: [moatly]
+    binaries: [moatly]
+    homepage: https://github.com/tsubasaxZZZ/moatly
+    description: Run an AI agent in a container with no route out except the LLM and the destinations you allow
+    license: Apache-2.0
+    repository:
+      owner: tsubasaxZZZ
+      name: homebrew-tap
+      # Push over SSH with a deploy key that can write only to the tap repository.
+      git:
+        url: "git@github.com:tsubasaxZZZ/homebrew-tap.git"
+        private_key: "{{ .Env.HOMEBREW_TAP_DEPLOY_KEY }}"
+    directory: Casks
+    commit_msg_template: "moatly {{ .Tag }}"
+    # The binary is not signed or notarized, so remove the quarantine bit that
+    # would otherwise make macOS refuse to run it.
+    hooks:
+      post:
+        install_steps: |
+          on_macos do
+            run "/usr/bin/xattr", args: ["-dr", "com.apple.quarantine", "{{ .StagedPath }}/moatly"]
+          end

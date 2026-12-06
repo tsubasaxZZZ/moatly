@@ -1,0 +1,15 @@
+# 組み込みのエージェントの定義: goose
+# 柵の作り（ネットワーク・権限・マウント）は moatly の本体が決める。ここでは書けない。
+name: goose
+command: [goose, session]
+config:
+  path: /home/agent/.config/goose/config.yaml
+  template: goose-config.yaml.tmpl
+env:
+  # goose の openai プロバイダーは API キーを必須にし、環境変数からだけ読む。
+  # ここに入るのはダミー。本物のキーは中継のコンテナ（moatly-llm）が付け替える。
+  # 値が空になった変数は渡さない。
+  OPENAI_API_KEY: '{{ if eq .Mode "openai" }}moatly-dummy-key{{ end }}'
+state:                         # 会話の履歴など（SessionDir の下にマウントされる）
+  - /home/agent/.local/share/goose
+  - /home/agent/.local/state/goose

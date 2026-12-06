@@ -32,7 +32,9 @@ gpg --batch --with-colons --fingerprint "$KEY_FPR" 2>/dev/null | grep -q "^fpr::
 gpg --batch --export "$KEY_FPR" > "$WORK/key.gpg"
 
 fetch "$BASE/$CHECKSUM" "$WORK/CHECKSUM" || die "could not download $BASE/$CHECKSUM"
-gpgv --keyring "$WORK/key.gpg" --output "$WORK/CHECKSUM.signed" "$WORK/CHECKSUM" 2>"$WORK/gpgv.log" \
+# 署名された本文は標準出力で受ける。GnuPG 2.5.21〜2.5.24 の gpgv は、--output にファイルを渡すと
+# <file>.part に書いたまま名前を戻さない（https://dev.gnupg.org/T8540）
+gpgv --keyring "$WORK/key.gpg" --output - "$WORK/CHECKSUM" >"$WORK/CHECKSUM.signed" 2>"$WORK/gpgv.log" \
   || { cat "$WORK/gpgv.log" >&2; die "$CHECKSUM is not signed by $KEY_FPR"; }
 listed="$(sed -n "s/^SHA256 ($IMAGE) = \([0-9a-f]\{64\}\)\$/\1/p" "$WORK/CHECKSUM.signed")"
 [ "$listed" = "$IMAGE_SHA256" ] || die "the SHA256 of $IMAGE in $CHECKSUM ($listed) is not the pinned $IMAGE_SHA256"

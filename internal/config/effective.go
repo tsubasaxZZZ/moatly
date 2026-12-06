@@ -30,6 +30,7 @@ type written struct {
 		Context        *int    `yaml:"context"`
 		RemoteApproved *string `yaml:"remote_approved"`
 	} `yaml:"llm"`
+	MCP map[string]MCPServer `yaml:"mcp"` // MCP は値の一覧に出さない（moatly config が別に出す）
 }
 
 // Effective は、設定ファイル（path）と環境変数から、効いている値と出どころを返す。何も書き換えない。

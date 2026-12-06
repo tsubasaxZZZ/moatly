@@ -42,9 +42,9 @@ type box struct {
 type inventory struct {
 	agents   []box
 	proxies  []box
-	relays   []box    // LLM の前の中継（moatly-llm-<hash>、前の版の moatly-llm）
-	backs    []box    // LLM の後ろの中継（moatly-llmup-<hash>）
-	volumes  []string // 前と後ろの中継をつなぐソケットのボリューム（moatly-llmsock-<hash>）
+	relays   []box    // 前の中継（LLM の moatly-llm-<hash>・前の版の moatly-llm、外の MCP の moatly-mcp-<hash>）
+	backs    []box    // 後ろの中継（moatly-llmup-<hash>・moatly-mcpup-<hash>）
+	volumes  []string // 前と後ろの中継をつなぐソケットのボリューム（moatly-llmsock-<hash>・moatly-mcpsock-<hash>）
 	networks []string // moatly-internal-*・moatly-egress
 }
 
@@ -55,7 +55,7 @@ func (e Ensurer) inventory() (inventory, error) {
 		return inv, err
 	}
 	for _, name := range strings.Fields(out) {
-		if !strings.HasPrefix(name, agentPrefix) && !isProxy(name) && !isRelay(name) && !strings.HasPrefix(name, relayBackPrefix) {
+		if !strings.HasPrefix(name, agentPrefix) && !isProxy(name) && !isRelay(name) && !isBack(name) {
 			continue
 		}
 		info, err := e.Eng.Output("container", "inspect", "--format", inventoryFormat, name)
@@ -73,7 +73,7 @@ func (e Ensurer) inventory() (inventory, error) {
 			inv.agents = append(inv.agents, b)
 		case isRelay(name):
 			inv.relays = append(inv.relays, b)
-		case strings.HasPrefix(name, relayBackPrefix):
+		case isBack(name):
 			inv.backs = append(inv.backs, b)
 		default:
 			inv.proxies = append(inv.proxies, b)
@@ -94,7 +94,7 @@ func (e Ensurer) inventory() (inventory, error) {
 		return inv, err
 	}
 	for _, v := range strings.Fields(out) {
-		if strings.HasPrefix(v, relaySocketPrefix) {
+		if strings.HasPrefix(v, relaySocketPrefix) || strings.HasPrefix(v, mcpSocketPrefix) {
 			inv.volumes = append(inv.volumes, v)
 		}
 	}
@@ -211,18 +211,18 @@ func (e Ensurer) Down(only string, leased []string, dryRun bool) (Report, error)
 	keptRelay := map[string]bool{}
 	for _, rs := range relays {
 		if !rs.remove {
-			keptRelay[strings.TrimPrefix(rs.item.Name, relayPrefix)] = true
+			keptRelay[pairKey(rs.item.Name)] = true
 		}
 	}
 	var backs []*step
 	for _, b := range inv.backs {
-		s := &step{item: Item{Kind: "container", Name: b.name}, remove: !keptRelay[strings.TrimPrefix(b.name, relayBackPrefix)], args: []string{"rm", "-f", b.name}}
+		s := &step{item: Item{Kind: "container", Name: b.name}, remove: !keptRelay[pairKey(b.name)], args: []string{"rm", "-f", b.name}}
 		backs = append(backs, s)
 		tail = append(tail, s)
 	}
 	var volumes []*step
 	for _, v := range inv.volumes {
-		s := &step{item: Item{Kind: "volume", Name: v}, remove: !keptRelay[strings.TrimPrefix(v, relaySocketPrefix)], args: []string{"volume", "rm", v}}
+		s := &step{item: Item{Kind: "volume", Name: v}, remove: !keptRelay[pairKey(v)], args: []string{"volume", "rm", v}}
 		volumes = append(volumes, s)
 		tail = append(tail, s)
 	}
@@ -285,8 +285,29 @@ func (e Ensurer) Down(only string, leased []string, dryRun bool) (Report, error)
 // isProxy は、moatly の proxy のコンテナの名前か（前の版の moatly-proxy も含む）。
 func isProxy(name string) bool { return strings.HasPrefix(name, proxyPrefix) || name == ProxyName }
 
-// isRelay は、moatly の LLM の中継のコンテナの名前か（前の版の moatly-llm も含む）。
-func isRelay(name string) bool { return strings.HasPrefix(name, relayPrefix) || name == RelayName }
+// isRelay は、moatly の前の中継（LLM・外の MCP）のコンテナの名前か（前の版の moatly-llm も含む）。
+func isRelay(name string) bool {
+	return strings.HasPrefix(name, relayPrefix) || name == RelayName || strings.HasPrefix(name, mcpPrefix)
+}
+
+// isBack は、moatly の後ろの中継（LLM・外の MCP）のコンテナの名前か。
+func isBack(name string) bool {
+	return strings.HasPrefix(name, relayBackPrefix) || strings.HasPrefix(name, mcpBackPrefix)
+}
+
+// pairKey は、前の中継・後ろの中継・ソケットのボリュームの名前から、組（LLM か MCP と、ハッシュ）を表す鍵を作る。
+// 後ろの中継とボリュームは、同じ鍵の前の中継に従って残すか消すかを決める。
+func pairKey(name string) string {
+	for _, p := range [][2]string{
+		{relayPrefix, "llm:"}, {relayBackPrefix, "llm:"}, {relaySocketPrefix, "llm:"},
+		{mcpPrefix, "mcp:"}, {mcpBackPrefix, "mcp:"}, {mcpSocketPrefix, "mcp:"},
+	} {
+		if h, ok := strings.CutPrefix(name, p[0]); ok {
+			return p[1] + h
+		}
+	}
+	return name
+}
 
 // isInternal は、エージェントをつなぐ内側のネットワークの名前か（前の版の moatly-internal も含む）。
 func isInternal(name string) bool {

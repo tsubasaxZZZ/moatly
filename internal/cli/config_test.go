@@ -12,6 +12,9 @@ package cli
 //   [x] llm.key を確かめられない（Lstat のほかのエラー）なら、not set と言わずにエラーを出す
 //   [x] 最後に、値の変え方（設定ファイルを直す。柵を広げる値はそこでだけ）を出す
 //   [x] --json は {"files": {...}, "values": [{"name","value","source"}]}
+//   [x] 使える MCP（設定ファイルと、設定の profiles の分）を、名前・URL・書いてある場所・トークンの有無で出す。無ければ add の案内
+//   [x] --json の mcp は [{"name","url","source","token"}]（無ければ []）
+//   [x] MCP の名前が重なっていれば、MCP の節にその誤りを出す（ほかの値は出す）
 //   - 設定ファイルが正しくなければエラー（config.Effective のエラーをそのまま返す。最初から通るので書かない）
 //   [x] moatly config・moatly config --json はサブコマンドが先に取る（起動しない）
 
@@ -306,5 +309,59 @@ func TestAddConfig_configはサブコマンドが先に取る(t *testing.T) {
 	}
 	if _, _, err := runConfigCmd(t, "config", "llm.url"); err == nil {
 		t.Error("config に引数を付けてもエラーにならない（値を変えるコマンドはない）")
+	}
+}
+
+func TestShowConfig_使えるMCPを名前とURLと場所とトークンの有無で出す(t *testing.T) {
+	h := configHost(t)
+	put(t, h, ".config/moatly/config.yaml", "profiles: [work]\nmcp:\n  docs:\n    url: https://mcp.example/mcp\n", 0o600)
+	put(t, h, ".config/moatly/profiles/work.yaml", "mcp:\n  tickets:\n    url: https://t.example/mcp\n", 0o600)
+	put(t, h, ".config/moatly/profiles/other.yaml", "mcp:\n  unused:\n    url: https://u.example/mcp\n", 0o600)
+	put(t, h, ".local/share/moatly/mcp/"+launch.MCPHash("https://mcp.example/mcp")+"/token", "secret-token", 0o600)
+	out := showConfig(t, h)
+	want := "\nMCP servers (through moatly's relay; see moatly mcp list for all)\n" +
+		"  docs      https://mcp.example/mcp   ~/.config/moatly/config.yaml          token\n" +
+		"  tickets   https://t.example/mcp     ~/.config/moatly/profiles/work.yaml   none\n"
+	if !strings.Contains(out, want) {
+		t.Errorf("out =\n%s\nwant\n%s", out, want)
+	}
+	if strings.Contains(out, "unused") || strings.Contains(out, "secret-token") {
+		t.Errorf("out = %s", out)
+	}
+	if out := showConfig(t, configHost(t)); !strings.Contains(out, "\nMCP servers: none (add one with moatly mcp add <name> <url>)\n") {
+		t.Errorf("none: out = %s", out)
+	}
+}
+
+func TestShowConfig_jsonのmcpは名前とURLと場所とトークンの有無(t *testing.T) {
+	h := configHost(t)
+	cfg := put(t, h, ".config/moatly/config.yaml", "mcp:\n  docs:\n    url: https://mcp.example/mcp\n", 0o600)
+	var out strings.Builder
+	if err := ShowConfig(h, &out, true); err != nil {
+		t.Fatal(err)
+	}
+	var got struct {
+		MCP []map[string]string `json:"mcp"`
+	}
+	if err := json.Unmarshal([]byte(out.String()), &got); err != nil {
+		t.Fatal(err)
+	}
+	want := []map[string]string{{"name": "docs", "url": "https://mcp.example/mcp", "source": cfg, "token": "none"}}
+	if !reflect.DeepEqual(got.MCP, want) {
+		t.Errorf("mcp = %v, want %v", got.MCP, want)
+	}
+	out.Reset()
+	if err := ShowConfig(configHost(t), &out, true); err != nil || !strings.Contains(out.String(), `"mcp": []`) {
+		t.Errorf("none: %v %s", err, out.String())
+	}
+}
+
+func TestShowConfig_MCPの名前が重なっていればMCPの節に誤りを出す(t *testing.T) {
+	h := configHost(t)
+	put(t, h, ".config/moatly/config.yaml", "profiles: [work]\nmcp:\n  docs:\n    url: https://a.example/mcp\n", 0o600)
+	put(t, h, ".config/moatly/profiles/work.yaml", "mcp:\n  docs:\n    url: https://b.example/mcp\n", 0o600)
+	out := showConfig(t, h)
+	if !strings.Contains(out, "MCP servers: error: MCP server \"docs\" is defined in both") || !strings.Contains(out, "llm.url ") {
+		t.Errorf("out = %s", out)
 	}
 }

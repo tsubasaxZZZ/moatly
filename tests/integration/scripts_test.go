@@ -14,13 +14,17 @@ package integration
 //	capture <変数> <プログラム> [引数...]                プログラムの標準出力（前後の空白を除く）を変数に入れる
 //	until <秒> <プログラム> [引数...]                    成功するまで 0.5 秒ごとに動かす（最大 <秒>）
 //	waitrunning <ネットワーク>                            そのネットワークにつながるエージェントが動き出すまで待つ（最大 120 秒）
+//	signin <MCP の URL>                                  人がブラウザでサインインしたのと同じこと（moatly の mcpauth を、
+//	                                                    リダイレクトをたどる偽のブラウザで動かす。置き場所は moatly mcp login と同じ）
 //
 // 条件: [docker]（ランタイムが Docker）
 //
 // 項目の印: 1 つずつの項目は「# item: <名前>」の行（条件の付く項目は「# item [条件]: <名前>」）、束の項目は「batch add <名前>」の行。
 
 import (
+	"context"
 	"fmt"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -29,6 +33,9 @@ import (
 	"time"
 
 	"github.com/rogpeppe/go-internal/testscript"
+
+	"github.com/tsubasaxZZZ/moatly/internal/launch"
+	"github.com/tsubasaxZZZ/moatly/internal/mcpauth"
 )
 
 // 利用者の環境から、testscript の中に渡す変数（ランタイムに届くために要るもの）。
@@ -85,6 +92,27 @@ func setupScript(e *testscript.Env) error {
 	e.Setenv("BACK_C", "moatly-llmup-"+rh)
 	e.Setenv("PROXY_C", "moatly-proxy-"+setHash("", rh))
 	e.Setenv("NET_C", "moatly-internal-"+setHash("", rh))
+
+	// mcp.txtar: 外の MCP（偽物の MCP のサーバー echo-mcp を 11997 と 11995 で、偽物の LLM を 11996 で動かす）
+	mh, lh := sha12("http://localhost:11997/mcp"), sha12("http://localhost:11995/mcp")
+	e.Setenv("MCP_H", mh)
+	e.Setenv("LOCKED_H", lh)
+	e.Setenv("MCP_TOKEN", filepath.Join(data, "moatly", "mcp", mh, "token"))
+	e.Setenv("MCP_SECRET", fmt.Sprintf("mcp-moatly-test-%d", now))
+	e.Setenv("MCP_NET", "moatly-internal-"+setHashMCP("", relayHash("11996", "echo-model:1b"), mh, lh))
+
+	// oauth.txtar: 外の MCP の OAuth（偽の認可サーバーも演じる echo-mcp -oauth を 11993 と 11990 で、偽物の LLM を 11991 で動かす）
+	oh := sha12("http://localhost:11993/mcp")
+	e.Setenv("OAUTH_H", oh)
+	e.Setenv("OAUTH_PREFIX", fmt.Sprintf("moatly-oauth-test-%d", now))
+	e.Setenv("OAUTH_TOKEN", filepath.Join(data, "moatly", "mcp", oh, "token"))
+	e.Setenv("OAUTH_STATE", filepath.Join(data, "moatly", "mcp-oauth", oh, "state.json"))
+	// cimd（11990）は Client ID Metadata Document だけを受ける
+	ch := sha12("http://localhost:11990/mcp")
+	e.Setenv("CIMD_H", ch)
+	e.Setenv("CIMD_STATE", filepath.Join(data, "moatly", "mcp-oauth", ch, "state.json"))
+	e.Setenv("CLIENT_METADATA", mcpauth.ClientMetadataURL)
+	e.Setenv("OAUTH_NET", "moatly-internal-"+setHashMCP("", relayHash("11991", "echo-model:1b"), oh, ch))
 	return rt.keepStorage(data)
 }
 
@@ -158,6 +186,23 @@ var scriptCmds = map[string]func(ts *testscript.TestScript, neg bool, args []str
 		if !waitFor(time.Duration(sec*float64(time.Second)), 500*time.Millisecond, func() bool { return ts.Exec(prog, args[2:]...) == nil }) {
 			ts.Fatalf("%s did not succeed within %ss", strings.Join(args[1:], " "), args[0])
 		}
+	},
+	"signin": func(ts *testscript.TestScript, neg bool, args []string) {
+		if neg || len(args) != 1 {
+			ts.Fatalf("usage: signin <mcp url>")
+		}
+		// 人の代わりのブラウザ: 認可の口を開き、127.0.0.1 のコールバックへのリダイレクトをたどる
+		browser := func(u string) error {
+			go func() {
+				if resp, err := http.Get(u); err == nil {
+					resp.Body.Close()
+				}
+			}()
+			return nil
+		}
+		data := filepath.Join(ts.Getenv("XDG_DATA_HOME"), "moatly")
+		si := mcpauth.SignIn{HTTP: &http.Client{Timeout: 15 * time.Second}, OpenBrowser: browser, Out: ts.Stdout(), Now: time.Now, Timeout: 30 * time.Second}
+		ts.Check(si.Run(context.Background(), args[0], launch.MCPOAuthStore(data, args[0])))
 	},
 	"waitrunning": func(ts *testscript.TestScript, neg bool, args []string) {
 		if neg || len(args) != 1 {

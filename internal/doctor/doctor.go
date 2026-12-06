@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"time"
 
 	"github.com/tsubasaxZZZ/moatly/internal/agent"
 	"github.com/tsubasaxZZZ/moatly/internal/config"
@@ -62,13 +63,14 @@ type Host struct {
 	Get      func(url string) (int, []byte, error)  // LLM の一覧を読む（状態コードと本文）
 	Lstat    func(name string) (fs.FileInfo, error) // API キーのファイルを見る（中身は読まない）
 	Defs     fs.FS                                  // コンテナの定義（containers.FS）
+	Now      func() time.Time                       // 今の時刻（MCP のサインインの期限の目安）。nil なら time.Now
 }
 
-// Run は、8 つの項目を確かめる。
+// Run は、9 つの項目を確かめる。
 func Run(h Host) Report {
 	s := &state{h: h}
 	var r Report
-	r.Checks = append(r.Checks, s.checkConfig(), s.checkRuntime(), s.checkMachine(), s.checkLLM(), s.checkModel(), s.checkAPIKey(), s.checkProfiles(), s.checkImages())
+	r.Checks = append(r.Checks, s.checkConfig(), s.checkRuntime(), s.checkMachine(), s.checkLLM(), s.checkModel(), s.checkAPIKey(), s.checkProfiles(), s.checkMCP(), s.checkImages())
 	return r
 }
 
@@ -339,6 +341,53 @@ func (s *state) checkProfiles() Check {
 	}
 	return ok(c, fmt.Sprintf("%s (%s, %s)", strings.Join(s.res.Profiles, ", "),
 		plural(len(s.res.Egress), "destination"), plural(len(s.res.Tools), "tool")))
+}
+
+// checkMCP は、使う外の MCP（設定ファイルと、設定の profiles の分）の名前と、トークンの有無・サインインの期限の目安を出す。
+// トークンの中身は読まない（サインインの期限は、秘密を含まない status.json から読む）。
+func (s *state) checkMCP() Check {
+	c := Check{ID: "mcp"}
+	if !s.resOK {
+		return skip(c, "cannot check (the config has a problem)")
+	}
+	if len(s.res.MCP) == 0 {
+		return skip(c, "none")
+	}
+	data := launch.DataDir(s.h.Getenv, s.h.Home)
+	now := time.Now
+	if s.h.Now != nil {
+		now = s.h.Now
+	}
+	var names []string
+	for _, m := range s.res.MCP {
+		p := launch.MCPTokenPath(data, m.URL)
+		status, good := launch.MCPAuthStatus(s.h.Lstat, data, m.URL, m.Name, now())
+		if inner, isOAuth := strings.CutPrefix(status, "oauth ("); isOAuth {
+			// サインイン（人がブラウザで行う。moatly mcp login）
+			if !good {
+				fix := "a person signs in again: moatly mcp login " + m.Name
+				if strings.HasPrefix(inner, "mode ") {
+					fix = "chmod 600 " + launch.MCPOAuthStore(data, m.URL).StateFile() + ", or sign in again with moatly mcp login " + m.Name
+				}
+				return fail(c, m.Name+": "+status, fix, true)
+			}
+			names = append(names, m.Name+" (oauth, "+strings.TrimSuffix(inner, ")")+")")
+			continue
+		}
+		if !good {
+			// トークンは人が自分の端末で置く（moatly mcp login）
+			fix := "chmod 600 " + p + ", or save it again with moatly mcp login " + m.Name + " --token"
+			if !strings.HasPrefix(status, "token (mode") {
+				fix = "remove " + p + ", then run moatly mcp login " + m.Name + " --token"
+			}
+			return fail(c, m.Name+": "+status, fix, true)
+		}
+		if status == "none" {
+			status = "no token"
+		}
+		names = append(names, m.Name+" ("+status+")")
+	}
+	return ok(c, strings.Join(names, ", "))
 }
 
 // checkImages は、起動に使うイメージが今の定義で作られているかを、ラベルを読むだけで確かめる（作らない）。

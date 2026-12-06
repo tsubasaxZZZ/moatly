@@ -181,10 +181,23 @@ var validKey = regexp.MustCompile(`^[A-Za-z0-9._~+/=:-]*$`)
 // key は、API キーのファイルを読む（要求のたびに読むので、moatly login llm で置き直せば次の要求から変わる）。
 // ファイルが無ければ空（キーを付けない）。
 func (r *relay) key() (string, error) {
-	if r.cfg.KeyFile == "" {
+	k, err := readSecret(r.cfg.KeyFile)
+	if errors.Is(err, errBadSecret) {
+		return "", errors.New("the API key contains characters that are not allowed")
+	}
+	return k, err
+}
+
+// errBadSecret は、秘密のファイルに、ヘッダーに入れられない文字があること。
+var errBadSecret = errors.New("the secret contains characters that are not allowed")
+
+// readSecret は、秘密（API キー・MCP のトークン）のファイル path を読む。要求のたびに呼ぶので、置き直せば次の要求から変わる。
+// path が空か、ファイルが無ければ空（付けない）。末尾の改行は除く。
+func readSecret(path string) (string, error) {
+	if path == "" {
 		return "", nil
 	}
-	b, err := os.ReadFile(r.cfg.KeyFile)
+	b, err := os.ReadFile(path)
 	if errors.Is(err, fs.ErrNotExist) {
 		return "", nil
 	}
@@ -193,7 +206,7 @@ func (r *relay) key() (string, error) {
 	}
 	k := strings.TrimRight(string(b), "\r\n")
 	if !validKey.MatchString(k) {
-		return "", errors.New("the API key contains characters that are not allowed")
+		return "", errBadSecret
 	}
 	return k, nil
 }

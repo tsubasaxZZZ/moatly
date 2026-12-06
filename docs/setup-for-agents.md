@@ -168,6 +168,7 @@ moatly doctor --json
     {"id": "model",    "status": "fail", "detail": "qwen3-coder:30b is not in Ollama", "fix": "ollama pull qwen3-coder:30b (large download)", "needs_human": true},
     {"id": "api_key",  "status": "skip", "detail": "not needed (local Ollama)", "fix": "", "needs_human": false},
     {"id": "profiles", "status": "skip", "detail": "none enabled", "fix": "", "needs_human": false},
+    {"id": "mcp",      "status": "skip", "detail": "none", "fix": "", "needs_human": false},
     {"id": "images",   "status": "skip", "detail": "not built yet (built on the first run; needs the internet)", "fix": "", "needs_human": false}
   ]
 }
@@ -232,6 +233,7 @@ What each `moatly doctor` check means, and the usual fixes. The last column foll
 | `model` | The model in `llm.model` is available on the LLM | `ollama pull <model>`, or the person picks another model | Yes (large download) |
 | `api_key` | If a key file exists, it is a regular file with mode 0600. Skipped when no key is needed | The person runs `chmod 600` or replaces the file. Never read it | Yes |
 | `profiles` | Which profiles are enabled, and how many destinations and tools they add. Skipped when none is enabled. (A missing or invalid profile is reported under `config`.) | Nothing to fix here; enabling a profile is the person's decision | Yes, before enabling one |
+| `mcp` | Which outside MCP servers are in use (from the settings file and the enabled profiles) and, for each, whether a token is saved or when the sign-in's access token expires (OAuth). Skipped when none is used. Fails when a token file or the sign-in's state file is not a private regular file, or when the sign-in has expired and cannot be renewed. It never reads a token | A token is saved, and a sign-in is done in the browser, only by the person, in their own terminal (`moatly mcp login <name> --token`, or `moatly mcp login <name>` for OAuth). Adding or removing an MCP server is also their decision | Yes |
 | `images` | The container images are built and up to date. Skipped if they are not built yet or out of date (the next run builds them) | Run step 6; the first run builds them | No |
 
 Other things you may see:

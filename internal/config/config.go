@@ -21,6 +21,8 @@ type Config struct {
 	Agent    string   `yaml:"agent"`
 	Profiles []string `yaml:"profiles"`
 	LLM      LLM      `yaml:"llm"`
+	// MCP は、どの起動でも使う外の MCP のサーバー（名前 → URL）。moatly mcp add が書く
+	MCP map[string]MCPServer `yaml:"mcp,omitempty"`
 }
 
 // LLM は、エージェントがつなぐ OpenAI 互換の API。
@@ -104,5 +106,5 @@ func (c Config) validate() error {
 	if c.LLM.Context < 1 {
 		return fmt.Errorf("llm.context must be a positive integer: %d", c.LLM.Context)
 	}
-	return nil
+	return validateMCP(c.MCP)
 }

@@ -31,16 +31,14 @@ type Relay struct {
 // RelayFor は中継の宛先を決める。hostName はコンテナからホストを指す名前。
 // isOllama は、ホストから見た URL が Ollama かどうかを確かめる。届かなければエラーを返す（openai とみなして進まない）。
 func RelayFor(ep config.LLMEndpoint, hostName string, isOllama func(baseURL string) (bool, error)) (Relay, error) {
-	port := strconv.Itoa(ep.Port)
+	up := upstreamFor(ep.Endpoint, hostName)
 	r := Relay{
 		Mode:       agent.ModeOpenAI,
-		Upstream:   ep.Origin(),
-		HostHeader: net.JoinHostPort(ep.Host, port),
+		Upstream:   up.origin,
+		HostHeader: up.hostHeader,
 		Prefix:     strings.TrimRight(ep.Path, "/"),
 		Model:      ep.Model,
-	}
-	if (ep.Scheme == "https" && ep.Port == 443) || (ep.Scheme == "http" && ep.Port == 80) {
-		r.HostHeader = ep.Host
+		HostAccess: up.hostAccess,
 	}
 	origin := ep.Origin()
 	ok, err := isOllama(origin)
@@ -50,13 +48,31 @@ func RelayFor(ep config.LLMEndpoint, hostName string, isOllama func(baseURL stri
 	if ok {
 		r.Mode = agent.ModeOllama
 	}
-	if ep.Local {
-		// Ollama は localhost 以外の Host を拒むことがあるので、Host ヘッダーは元のまま
-		r.Upstream = ep.Scheme + "://" + net.JoinHostPort(hostName, port)
-		r.HostHeader = "localhost:" + port
-		r.HostAccess = true
-	}
 	return r, nil
+}
+
+// upstream は、後ろの中継から見た宛先。
+type upstream struct {
+	origin     string // scheme://host:port（コンテナから見た宛先）
+	hostHeader string // 宛先に送る Host ヘッダー
+	hostAccess bool   // このマシン（コンテナからホストに届く必要がある）
+}
+
+// upstreamFor は、設定の宛先 ep を、後ろの中継から見た宛先にする。hostName はコンテナからホストを指す名前。
+// Host ヘッダーは、ポートが初期値ならホスト名だけ。このマシンの宛先は hostName に置き換え、
+// Host ヘッダーは localhost:<port> のまま（Ollama は localhost 以外の Host を拒むことがある）。
+func upstreamFor(ep config.Endpoint, hostName string) upstream {
+	port := strconv.Itoa(ep.Port)
+	u := upstream{origin: ep.Origin(), hostHeader: net.JoinHostPort(ep.Host, port)}
+	if (ep.Scheme == "https" && ep.Port == 443) || (ep.Scheme == "http" && ep.Port == 80) {
+		u.hostHeader = ep.Host
+	}
+	if ep.Local {
+		u.origin = ep.Scheme + "://" + net.JoinHostPort(hostName, port)
+		u.hostHeader = "localhost:" + port
+		u.hostAccess = true
+	}
+	return u
 }
 
 // Env は中継のコンテナに渡す環境変数（containers/llm/main.go が読む）。

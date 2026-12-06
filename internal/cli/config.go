@@ -28,6 +28,17 @@ type ConfigHost struct {
 type configReport struct {
 	Files  configFiles    `json:"files"`
 	Values []config.Value `json:"values"`
+	MCP    []mcpValue     `json:"mcp"`
+	// mcpErr は、使う MCP を決められなかった誤り（名前の重なりなど）。--json では出さない（moatly doctor が出す）
+	mcpErr error
+}
+
+// mcpValue は、使える外の MCP 1 つ（どの起動でも使うもの: 設定ファイルと、設定の profiles の分）。
+type mcpValue struct {
+	Name   string `json:"name"`
+	URL    string `json:"url"`
+	Source string `json:"source"` // 書いてあるファイル（絶対パス）
+	Token  string `json:"token"`  // トークンの有無（none・token・直し方の案内。中身は読まない）
 }
 
 // configFiles は、設定とデータの場所。パスは絶対パス。
@@ -56,6 +67,7 @@ func ShowConfig(h ConfigHost, out io.Writer, jsonOut bool) error {
 	writeFiles(out, h.Home, r.Files)
 	fmt.Fprintln(out)
 	writeValues(out, h.Home, r.Values)
+	writeMCP(out, h.Home, r)
 	fmt.Fprint(out, howToChange)
 	return nil
 }
@@ -98,7 +110,55 @@ func (h ConfigHost) report() (configReport, error) {
 			values[i].Value += " (" + h.foundRuntime() + ")"
 		}
 	}
-	return configReport{Files: f, Values: values}, nil
+	mcp, mcpErr := h.mcpValues(path)
+	return configReport{Files: f, Values: values, MCP: mcp, mcpErr: mcpErr}, nil
+}
+
+// mcpValues は、どの起動でも使う外の MCP（設定ファイルと、設定の profiles の分）を、起動と同じ決め方で集める。
+func (h ConfigHost) mcpValues(path string) ([]mcpValue, error) {
+	out := []mcpValue{}
+	cfg, err := config.Load(path)
+	if err == nil {
+		cfg, err = config.ApplyEnv(cfg, h.Getenv)
+	}
+	if err != nil {
+		return out, err
+	}
+	// 外の LLM の承認はここでは見ない（llm の行と moatly doctor が見る）
+	cfg.LLM.RemoteApproved = cfg.LLM.URL
+	profiles := filepath.Join(filepath.Dir(path), "profiles")
+	r, err := config.Resolve(cfg, config.Flags{}, config.ProfileDir{Dir: profiles})
+	if err != nil {
+		return out, err
+	}
+	data := launch.DataDir(h.Getenv, h.Home)
+	for _, m := range r.MCP {
+		src := path
+		if m.Profile != "" {
+			src = filepath.Join(profiles, m.Profile+".yaml")
+		}
+		token, _ := launch.MCPTokenStatus(h.Lstat, launch.MCPTokenPath(data, m.URL), m.Name)
+		out = append(out, mcpValue{Name: m.Name, URL: m.URL, Source: src, Token: token})
+	}
+	return out, nil
+}
+
+// writeMCP は、使える外の MCP の節を書く。
+func writeMCP(out io.Writer, home string, r configReport) {
+	switch {
+	case r.mcpErr != nil:
+		fmt.Fprintf(out, "\nMCP servers: error: %s\n", r.mcpErr)
+		return
+	case len(r.MCP) == 0:
+		fmt.Fprintln(out, "\nMCP servers: none (add one with moatly mcp add <name> <url>)")
+		return
+	}
+	fmt.Fprintln(out, "\nMCP servers (through moatly's relay; see moatly mcp list for all)")
+	rows := [][]string{}
+	for _, m := range r.MCP {
+		rows = append(rows, []string{"  " + m.Name, m.URL, short(home, m.Source), m.Token})
+	}
+	writeTable(out, rows)
 }
 
 // writeFiles は、ファイルの場所の 4 行を、~ で短くし、揃えて書く。
@@ -204,8 +264,9 @@ func AddConfig(cmd *cobra.Command, show func(jsonOut bool) error) {
 		Use:   "config [--json]",
 		Short: "Show the settings in effect and where each comes from (changes nothing)",
 		Long: `Show the settings in effect and where each comes from: default, the settings file,
-or an environment variable. Also shows where the files are, and whether the API key
-is saved (never the key itself). Nothing is changed: to change a value, edit the settings file.`,
+or an environment variable. Also shows where the files are, whether the API key
+is saved (never the key itself), and the MCP servers used in every run and whether
+a token is saved for each. Nothing is changed: to change a value, edit the settings file.`,
 		Args: cobra.NoArgs,
 		RunE: func(*cobra.Command, []string) error {
 			return show(jsonOut)

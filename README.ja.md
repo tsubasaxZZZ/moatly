@@ -58,7 +58,7 @@ moatly は、エージェント（デフォルトは goose）をコンテナの�
 (*) Linux の rootless の Podman でこのマシンの LLM を使う場合、後ろの中継コンテナは専用のネットワークで動きます（[Linux（Fedora）](#linuxfedora) を参照）。
 
 `<llm>` は LLM の設定（URL とモデル）を表します。中継コンテナは LLM ごとに分けて作るので、別の LLM の設定で moatly を起動しても、ほかのエージェントのデータの送り先は変わりません。
-`<hash>` は、有効なプロファイルの接続先の組み合わせと中継コンテナを表します。内部ネットワークとプロキシはこの組み合わせごとに分けて作るので、違うプロファイルで起動したエージェントは、互いの接続先に通信できません。接続先と LLM が同じエージェントどうしは、これらを共有します。
+`<hash>` は、有効なプロファイルの接続先の組み合わせと、中継コンテナと、MCP サーバーを表します。内部ネットワークとプロキシはこの組み合わせごとに分けて作るので、違うプロファイルで起動したエージェントは、互いの接続先に通信できません。接続先と LLM が同じエージェントどうしは、これらを共有します。
 
 | コンテナ | 役割 |
 |---|---|
@@ -66,6 +66,7 @@ moatly は、エージェント（デフォルトは goose）をコンテナの�
 | `moatly-llm-<llm>` | 前の中継コンテナ。エージェントからは `moatly-llm` という名前でアクセスします。内部ネットワークだけにつながり、外部への経路も API キーも持ちません。受けた接続を、unix ソケットを通して後ろの中継コンテナに渡します。LLM ごとに 1 つ作られます |
 | `moatly-llmup-<llm>` | LLM への後ろの中継コンテナ（Go で書いた小さなプログラム。イメージは前の中継コンテナと同じ）。チャットとモデル一覧の API だけを通し、`model` を設定値に置き換え、LLM のサーバーに外部のリソースを取得させるリクエストを拒否します。API キーを参照できるのはこのコンテナだけです。待ち受けるのは unix ソケット（ボリューム `moatly-llmsock-<llm>` の中）だけで、TCP のポートは開けず、内部ネットワークにもつながりません。LLM ごとに 1 つ作られます |
 | `moatly-proxy-<hash>` | tinyproxy。有効なプロファイルに書かれた `host:443` の接続先だけを通します。プロファイルがなければ何も通しません。接続先の組み合わせごとに 1 つ作られます |
+| `moatly-mcp-<mcp>`、`moatly-mcpup-<mcp>` | 追加した MCP サーバーへの前と後ろの中継コンテナ（[MCP サーバー](#mcp-サーバー)を参照）。イメージも前と後ろの分け方も LLM の中継コンテナと同じで、MCP サーバーのトークンを参照できるのは後ろの中継コンテナだけです。MCP サーバーの URL ごとに 1 組作られ、その MCP サーバーを使うエージェントが動いているあいだだけ存在します |
 
 moatly は、エージェントの起動時にネットワークと中継コンテナを作成し、エージェントの終了時に、そのうちほかの実行中のエージェントが使っていないものを削除します。イメージ（`localhost/moatly-agent`、`localhost/moatly-llm`、`localhost/moatly-proxy`）は初回の起動時にビルドし、使われなくなったものは削除します（「使い方」を参照）。
 
@@ -82,6 +83,9 @@ moatly は、エージェントの起動時にネットワークと中継コン�
 | LLM のサーバーに外部のリソースを取得させること: `data:` 以外の `image_url`、`file` などのコンテンツパーツ、`web_search_options`、`plugins`、`models`、type が `function` 以外の `tools` | ❌ 400 |
 | インターネット（プロファイルなし） | ❌ |
 | 有効なプロファイルにある接続先への HTTPS（443 番ポート） | ✅ |
+| `moatly-mcp-<mcp>` 経由の、追加した MCP サーバー: URL のパスへの `POST`、`GET`、`DELETE` | ✅ |
+| MCP の中継コンテナ経由のほかのパスやホスト、MCP の中継コンテナをプロキシとして使うこと | ❌ 403 |
+| MCP サーバーのトークンやリフレッシュトークン、MCP サーバーへのサインイン（MCP サーバーが返す 401 は、`moatly mcp login` を案内する 502 に置き換えられる） | ❌ |
 | ほかのドメイン、似せたドメイン、平文の HTTP、443 以外のポート | ❌ |
 | IP アドレスを直接指定した接続、外部の DNS での名前解決 | ❌ 経路がない |
 | ホストの Ollama やほかのサービスへの直接の接続 | ❌（macOS の Podman machine の VM については[既知の制限](#セキュリティモデルと既知の制限)を参照） |
@@ -189,6 +193,11 @@ moatly down --images           # 実行中のエージェントが使ってい�
 moatly config                  # 有効な設定値と、それぞれの設定元を表示する（何も変更しない。スクリプト向けに --json）
 moatly login llm               # LLM の API キーを保存する（ターミナルで入力する。入力内容は表示されない）
 moatly logout llm              # 保存した API キーを削除する
+moatly mcp add docs <url>      # moatly の中継コンテナを通して MCP サーバーを使えるようにする（-p <profile> でプロファイルに追加する）
+moatly mcp list                # MCP サーバーの一覧と、書かれている場所、トークンやサインインの状態を表示する
+moatly mcp login docs          # OAuth を使う MCP サーバーに、ブラウザでサインインする
+moatly mcp login docs --token  # MCP サーバーの固定のトークンを保存する（ターミナルで入力する。入力内容は表示されない）
+moatly mcp remove docs         # MCP サーバーと、保存したトークンやサインインを削除する
 ```
 
 フラグはエージェント名より前に書きます。エージェント名より後ろに書いたものは、すべてエージェントに渡されます。
@@ -246,11 +255,13 @@ workdir          ro                          default
 profiles         (none)                      default
 remote_approved  (none)                      default
 
+MCP servers: none (add one with moatly mcp add <name> <url>)
+
 To change a value, edit the settings file. Fields that widen the
 sandbox (profiles, workdir, remote_approved) can be set only there.
 ```
 
-`llm.key` の行には、キーが保存されているかどうか（ほかのユーザーが読める状態なら、そのパーミッションも）だけを表示し、キーそのものは表示しません。`moatly config --json` は `{"files": {...}, "values": [{"name", "value", "source"}]}` の形式で出力します。
+`llm.key` の行には、キーが保存されているかどうか（ほかのユーザーが読める状態なら、そのパーミッションも）だけを表示し、キーそのものは表示しません。すべての起動で使う MCP サーバーは、トークンが保存されているかどうかと一緒に表示します。`moatly config --json` は `{"files": {...}, "values": [{"name", "value", "source"}], "mcp": [{"name", "url", "source", "token"}]}` の形式で出力します。
 
 ### `~/.config/moatly/config.yaml`
 
@@ -406,6 +417,57 @@ Only the LLM relay reads it. The agent never sees the key.
 - 後ろの中継コンテナはリクエストのたびにキーを読みます。そのため、キーを置き換えると、実行中のエージェントからのリクエストも含めて、新しいキーが使われます。コンテナは作り直しません。macOS の Podman machine では、置き換えたファイルが VM から見えるまで 5 秒ほどかかることがあり、そのあいだのリクエストはキーなしで送られます。
 - `<データディレクトリ>/llm` がシンボリックリンクの場合、moatly は起動を停止します（リンク先をマウントしてしまうため）。
 - エージェントのコンテナには、キーも、キーを含むファイルや環境変数も渡されません。
+
+## MCP サーバー
+
+エージェントは、サンドボックスの外にある、Streamable HTTP の MCP サーバーを使えます。ターミナルで追加します。
+
+```
+$ moatly mcp add docs https://mcp.example.com/mcp
+Added the MCP server docs (https://mcp.example.com/mcp) to ~/.config/moatly/config.yaml.
+The agent reaches it through moatly's relay, in every run. What the agent sends to it leaves this machine.
+If it needs a token, save it with: moatly mcp login docs --token
+```
+
+- `moatly mcp add` は人がターミナルで実行します。これが、その MCP サーバーにデータを送ることの承認になります。入力がターミナルからでない場合は、受け付けずに終了します。
+- デフォルトでは設定ファイルの `mcp:` に追加され、すべての起動で使われます。`-p <profile>` を付けると、そのプロファイルの `mcp:` に追加され（ファイルがなければ作成します）、そのプロファイルを有効にしたときだけ使われます。自分で書いてもかまいません。
+
+  ```yaml
+  # ~/.config/moatly/config.yaml、またはプロファイル
+  mcp:
+    docs:
+      url: https://mcp.example.com/mcp
+  ```
+
+- 名前に使えるのは `a-z`、`0-9`、`-` です（`developer` は goose が使うので使えません）。同じ名前が、同時に有効な 2 か所に書かれている場合、moatly はどこで重なっているかを表示して起動を停止します。このマシンの外の URL は `https` だけを使えます。ユーザー名、クエリ、`#` は書けません。
+- エージェントは MCP サーバーに直接接続しません。moatly は goose の設定に `http://moatly-mcp-<mcp>:11434<パス>` として MCP サーバーを書き込みます。前の中継コンテナは受けた接続を後ろの中継コンテナ `moatly-mcpup-<mcp>` に渡し、後ろの中継コンテナは、URL のパスへの `POST`、`GET`、`DELETE` と、MCP に必要なヘッダーだけを MCP サーバーに送ります。Server-Sent Events は届いた順にそのまま渡します。MCP サーバーは、プロファイルの `egress` には追加しません。
+- MCP サーバーに固定のトークン（API キーや個人用アクセストークン）が必要な場合は、保存します。
+
+  ```
+  $ moatly mcp login docs --token
+  Token for the MCP server docs at https://mcp.example.com/mcp
+  (input is hidden; press Enter when done):
+  Saved to ~/.local/share/moatly/mcp/5c1f0b6a2d3e/token (mode 0600).
+  Only the relay for docs reads it. The agent never sees the token.
+  ```
+
+  使い方は `moatly login llm` と同じです。ターミナルでだけ受け付け、入力内容は表示せず、パーミッション 0700 のディレクトリに 0600 で保存し、シンボリックリンクには書き込みません。トークンは URL ごとに `<データディレクトリ>/mcp/<hash>/token` に保存されます。そのため、設定の URL を書き換えると、前のトークンは使われません。`<データディレクトリ>/mcp/<hash>/` を読み取り専用でマウントするのは、その MCP サーバーの後ろの中継コンテナだけです。後ろの中継コンテナはリクエストのたびにトークンを読み、エージェントが送った `Authorization` ヘッダーを破棄して、自身で `Bearer <トークン>` を付けます。
+- MCP サーバーが OAuth を使う場合は、ブラウザでサインインします。MCP サーバーがサインインを求めた場合（`resource_metadata` 付きの 401 を返した場合）、`moatly mcp add` はそのままサインインに進みます。あとからサインインするには、`--token` を付けずに `moatly mcp login <name>` を実行します。
+
+  ```
+  $ moatly mcp login docs
+  Sign in to https://mcp.example.com/mcp in your browser. If it does not open, open this URL:
+    https://auth.example.com/authorize?...
+  Waiting for the sign-in (up to 5m0s)...
+  Signed in to the MCP server docs (https://mcp.example.com/mcp).
+  moatly renews the access token while it runs. Only the relay for docs reads the access token; the refresh token stays on this machine, outside every container.
+  ```
+
+  moatly は MCP の仕様に従います。MCP サーバーのメタデータから認可サーバーを見つけ、認可サーバーが対応していれば moatly の Client ID Metadata Document（`https://tsubasaxzzz.github.io/moatly/oauth/client-metadata.json`）で名乗り、対応していなければ自身を登録し（Dynamic Client Registration）、PKCE（`S256`）でサインインして、結果を `127.0.0.1` で受け取ります。ターミナルでだけ受け付けます。リフレッシュトークンは、どのコンテナからも見えない `<データディレクトリ>/mcp-oauth/<hash>/` に保存され、中継コンテナ用の `<データディレクトリ>/mcp/<hash>/token` にはアクセストークンだけが書かれます。moatly は、起動したときと動いているあいだ、アクセストークンの期限の半分が過ぎたら更新します。moatly を同時にいくつも動かしている場合は、1 つが更新し、ほかはその新しいトークンを使います。更新に失敗すると、もう一度 `moatly mcp login <name>` を実行するよう警告を表示します。認可サーバーが登録を断り、Client ID Metadata Document を一部のドメインからしか受けない場合は、管理者に `tsubasaxzzz.github.io` を許してもらってください。
+- MCP サーバーが 401（サインインやトークンが必要）を返した場合、後ろの中継コンテナはそれをエージェントに渡しません。エージェントには、`moatly mcp login <name>` を実行するよう案内する 502 が返り、MCP サーバーの `WWW-Authenticate` ヘッダーは渡されません。そのため、エージェントがサンドボックスの中でサインインを始めることはありません。
+- サンドボックスの中で動く MCP サーバー（stdio）には対応していません。
+- `moatly mcp list` は、設定ファイルとプロファイルに書かれたすべての MCP サーバーについて、書かれている場所と、トークンが保存されているかどうか、またはサインインのアクセストークンの期限を表示します（トークンそのものは表示しません）。`moatly config` と `moatly doctor` は、すべての起動で使う MCP サーバーを表示します。
+- `moatly mcp remove <name>` は、MCP サーバーと、保存したトークンやサインインを削除します（同じ URL をほかの名前が使っている場合は残します）。同じ名前が複数の場所にある場合は `-p <profile>` を付けます。`moatly mcp login <name> --token` はサインインを固定のトークンに置き換え、サインインは固定のトークンを置き換えます。
 
 ## エージェントの追加
 

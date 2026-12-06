@@ -37,7 +37,14 @@ type LLM struct {
 	Mode    string // ModeOllama か ModeOpenAI
 	BaseURL string // 柵の中から見た LLM の中継の宛先（RelayURL）
 	Model   string
-	Context int // 文脈の長さ（トークン）
+	Context int   // 文脈の長さ（トークン）
+	MCP     []MCP // 外の MCP のサーバー（中継を通す。名前の順）
+}
+
+// MCP は、テンプレートに渡す外の MCP のサーバー 1 つ。URI は柵の中から見た中継の宛先（トークンは含まない）。
+type MCP struct {
+	Name string
+	URI  string
 }
 
 // Definition はエージェントの定義。

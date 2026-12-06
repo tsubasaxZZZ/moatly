@@ -136,10 +136,10 @@ Podman の代わりに Docker Desktop（Docker Engine 28 以降）も使えま�
 
 ### Linux（Fedora）
 
-> **まだ対応していません。** moatly は Linux 向けにもビルドでき、動作する見込みですが、現時点で対応しているのは macOS だけです。
-> Linux では rootless の Podman を使ってください。Linux の Docker には対応しません。rootful の Podman では、`127.0.0.1` だけで待ち受けている Ollama（Ollama のデフォルト）に LLM の中継コンテナが接続できません。
+> Linux では、rootless の Podman（6.0 以降）に対応しています。Fedora 45（x86_64）で、SELinux を Enforcing のまま動作することを確認しています。arm64 向けにもビルドしていますが、動作は確認していません。
+> Linux の Docker には対応しません。rootful の Podman は試していないため、対応していません。
 >
-> Linux の Docker に対応しない理由は次のとおりです。エージェントのネットワークには外部への経路がないため、LLM の中継コンテナはそのネットワークに入り、そこから LLM に接続する必要があります。Linux の Docker で、ホストの `127.0.0.1` で待ち受けている LLM に中継コンテナを接続させる方法は、後ろの中継コンテナにホストのネットワーク全体を渡す（`--network host`）ことしかありません。これはサンドボックスの制限を緩めるため、moatly では採用しません。Mac の Docker Desktop では、VM が Mac の `127.0.0.1` への接続を転送するので、この問題はありません。
+> Linux の Docker に対応しない理由は次のとおりです。エージェントのネットワークには外部への経路がありません。エージェントが接続できるのは、同じネットワークにいる前の中継コンテナだけで、LLM に接続するのは後ろの中継コンテナです。Linux の Docker で、ホストの `127.0.0.1` で待ち受けている LLM（Ollama のデフォルト）に後ろの中継コンテナを接続させる方法は、ホストのネットワーク全体を渡す（`--network host`）ことしかありません。これはサンドボックスの制限を緩めるため、moatly では採用しません。Mac の Docker Desktop では、VM が Mac の `127.0.0.1` への接続を転送するので、この問題はありません。
 
 rootless の Podman でこのマシンの LLM を使う場合、後ろの中継コンテナ（`moatly-llmup-<llm>`）は専用のネットワーク（`--map-host-loopback` を付けた `pasta`）で動き、`127.0.0.1` で待ち受けている Ollama に接続できます。このとき後ろの中継コンテナは、Ollama に限らず、ホストの `127.0.0.1` で待ち受けているすべてのサービスに接続できます。エージェントからは接続できません。エージェントが接続できるのは前の中継コンテナだけで、リクエストは必ず後ろの中継コンテナの検査を通ります。このネットワークは後ろの中継コンテナだけに使い、利用者のほかのコンテナに関わる Podman の設定は変えません。
 
@@ -456,7 +456,7 @@ context: {{ .Context }}
 | macOS の Podman | 対応。Podman 6.0 以降が必要です。古いバージョンでは `moatly doctor` と起動時のチェックで停止します |
 | Podman machine の VM へのアクセス（macOS、rootful） | **既知の制限。** rootful の Podman machine では、各 `moatly-internal-<hash>` のゲートウェイが VM 上にあるため、VM の中で `0.0.0.0` で待ち受けているサービス（VM の sshd など。ログイン用の鍵は Mac 側にあります）にエージェントからアクセスできます |
 | macOS の Docker Desktop | 対応。Docker Engine 28 以降が必要です（古いバージョンでは `moatly doctor` と起動時のチェックで停止します）。moatly は各 `moatly-internal-<hash>` をゲートウェイモード `isolated` で作成するため、上記の Podman machine と違い、エージェントから Docker Desktop の VM 内のサービスにはアクセスできません |
-| Linux の Podman | 動作する見込みですが、まだ対応していません。マウントするディレクトリの SELinux のラベルを付け替え、rootless のときは利用者のユーザーをエージェントのユーザーに対応させます（[Linux（Fedora）](#linuxfedora) を参照）。rootful の Podman では、`127.0.0.1` だけで待ち受けている LLM に中継コンテナが接続できません |
+| Linux の Podman | rootless の Podman 6.0 以降に対応。マウントするディレクトリの SELinux のラベルを付け替え、利用者のユーザーをエージェントのユーザーに対応させます（[Linux（Fedora）](#linuxfedora) を参照）。rootful の Podman は試していないため、対応していません |
 | Linux の Docker | 対応しません。ホストの `127.0.0.1` で待ち受けている LLM に中継コンテナを接続させるには、ホストのネットワーク全体を渡す（`--network host`）必要があり、サンドボックスの制限を緩めるためです（[Linux（Fedora）](#linuxfedora) を参照）。moatly は起動を止めませんが、その場合、`127.0.0.1` だけで待ち受けている LLM に中継コンテナは接続できません。また、Docker ではマウントのラベルを付け替えないため、SELinux が有効な環境ではエージェントが作業ディレクトリを読めない可能性があります |
 | Apple container | 最初のリリースでは対応しません。サンドボックスは構成できますが、サンドボックスを制御するルールがエージェントと同じカーネルの中にあり、seccomp もないため、隔離は Podman や Docker より弱くなります。詳しくは [docs/design.md](docs/design.md#runtimes)（英語）を参照してください |
 | 許可した接続先に送られるデータ | 内容は検査しません。プロファイルで接続先を許可したり、`remote_approved` で外部の LLM を承認したりすると、エージェントは読めるものを何でもそこへ送れます |

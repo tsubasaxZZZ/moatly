@@ -140,10 +140,10 @@ Docker Desktop also works instead of Podman (Docker Engine 28 or later). moatly 
 
 ### Linux (Fedora)
 
-> **Not supported yet.** moatly is built for Linux and is expected to work, but only macOS is supported for now.
-> Use rootless Podman on Linux. Docker on Linux is not supported, and with rootful Podman the LLM relay cannot reach an Ollama that listens only on `127.0.0.1` (Ollama's default).
+> On Linux, moatly supports rootless Podman (6.0 or later). It is tested on Fedora 45 (x86_64) with SELinux left in enforcing mode. moatly is also built for arm64 Linux, but that is not tested.
+> Docker on Linux is not supported. Rootful Podman is not tested, so it is not supported either.
 >
-> Why not Docker on Linux: the agent's network has no route out, so the LLM relay has to sit on that network and reach the LLM from there. With Docker on Linux, the only way for the relay to reach an LLM on the host's `127.0.0.1` is to give the back relay the host's whole network (`--network host`), which widens the sandbox, so moatly does not do it. Docker Desktop on macOS does not have this problem: its VM forwards to the Mac's `127.0.0.1`.
+> Why not Docker on Linux: the agent's network has no route out. The agent reaches only the front relay on that network; the back relay is the one that talks to the LLM. With Docker on Linux, the only way for the back relay to reach an LLM on the host's `127.0.0.1` (Ollama's default) is to give it the host's whole network (`--network host`), which widens the sandbox, so moatly does not do it. Docker Desktop on macOS does not have this problem: its VM forwards to the Mac's `127.0.0.1`.
 
 With rootless Podman and an LLM on this machine, the back relay (`moatly-llmup-<llm>`) runs on its own network (`pasta` with `--map-host-loopback`), so it reaches an Ollama that listens on `127.0.0.1`. The back relay can then reach any service on the host's `127.0.0.1`, not only Ollama. The agent cannot: it reaches only the front relay, which passes the agent's requests through the back relay's checks. This network applies only to the back relay; moatly does not change Podman's settings for your other containers.
 
@@ -456,7 +456,7 @@ moatly itself decides the sandbox: networks, permissions and mounts. Agent defin
 | Podman on macOS | Supported. Needs Podman 6.0 or later: `moatly doctor` and every start stop on an older one |
 | Podman machine VM is reachable (macOS, rootful) | **Known limit.** On a rootful Podman machine, the gateway of each `moatly-internal-<hash>` is on the VM, so the agent can reach services that listen on `0.0.0.0` inside the VM, such as the VM's sshd (its login key stays on the Mac) |
 | Docker Desktop on macOS | Supported. Needs Docker Engine 28 or later (`moatly doctor` and every start stop on an older engine). moatly creates each `moatly-internal-<hash>` with the gateway mode `isolated`, so, unlike the Podman machine above, the agent cannot reach services in the Docker Desktop VM |
-| Podman on Linux | Expected to work, but not supported yet. moatly relabels the mounted folders for SELinux and, when Podman is rootless, maps your user to the agent's user (see [Linux (Fedora)](#linux-fedora)). With rootful Podman, the relay cannot reach an LLM that listens only on `127.0.0.1` |
+| Podman on Linux | Supported with rootless Podman 6.0 or later. moatly relabels the mounted folders for SELinux and maps your user to the agent's user (see [Linux (Fedora)](#linux-fedora)). Rootful Podman is not tested, so it is not supported |
 | Docker on Linux | Not supported. The relay could reach an LLM on the host's `127.0.0.1` only with the host's whole network (`--network host`), which widens the sandbox (see [Linux (Fedora)](#linux-fedora)). moatly does not stop you from using it, but then the relay cannot reach an LLM that listens only on `127.0.0.1`, and with SELinux enabled the agent may not be able to read the work folder, because Docker mounts are not relabeled |
 | Apple container | Not supported in the first release. The sandbox can be built, but its rules live inside the same kernel as the agent and there is no seccomp, so it is weaker than Podman or Docker. See [docs/design.md](docs/design.md#runtimes) |
 | Data sent to an allowed destination | Not inspected. Once you allow a destination with a profile, or a remote LLM with `remote_approved`, the agent can send it anything it can read |

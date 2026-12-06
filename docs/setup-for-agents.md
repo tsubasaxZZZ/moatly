@@ -33,11 +33,11 @@ uname -s   # Darwin (macOS) or Linux
 uname -m   # arm64 / aarch64, or x86_64
 ```
 
-- **macOS on Apple silicon (`Darwin`, `arm64`)** is supported. Continue.
-- **macOS on Intel, and Linux (arm64 or x86_64)**: moatly is built for them, but they are not supported yet. Tell the person this before you go on, and continue only if they agree.
+- **macOS on Apple silicon (`Darwin`, `arm64`)** and **Linux on x86_64 with rootless Podman** are supported. Continue.
+- **macOS on Intel, and Linux on arm64**: moatly is built for them, but they are not tested. Tell the person this before you go on, and continue only if they agree.
 - **Anything else** (Windows, other architectures): moatly does not support it. Stop and tell the person.
 
-Ask the person: only on a platform that is not supported yet.
+Ask the person: only on a platform that is not tested.
 
 ## Step 2: Podman (and the Podman VM on macOS)
 

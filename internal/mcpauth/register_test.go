@@ -8,6 +8,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/modelcontextprotocol/go-sdk/oauthex"
 )
 
 func TestRegisterはリダイレクトのURIと公開のクライアントで登録しclientIDを受け取る(t *testing.T) {
@@ -22,7 +24,7 @@ func TestRegisterはリダイレクトのURIと公開のクライアントで登
 		w.Write([]byte(`{"client_id":"cid-1","token_endpoint_auth_method":"none"}`))
 	}))
 	defer srv.Close()
-	c, err := Register(context.Background(), srv.Client(), AuthServer{RegistrationEndpoint: srv.URL + "/register"}, "http://127.0.0.1:5555/callback", "a b")
+	c, err := Register(context.Background(), srv.Client(), &oauthex.AuthServerMeta{RegistrationEndpoint: srv.URL + "/register"}, "http://127.0.0.1:5555/callback", "a b")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -40,7 +42,7 @@ func TestRegisterはリダイレクトのURIと公開のクライアントで登
 }
 
 func TestRegisterは登録の口が無ければ断る(t *testing.T) {
-	_, err := Register(context.Background(), http.DefaultClient, AuthServer{Issuer: "https://as.example.com"}, "http://127.0.0.1:5555/callback", "")
+	_, err := Register(context.Background(), http.DefaultClient, &oauthex.AuthServerMeta{Issuer: "https://as.example.com"}, "http://127.0.0.1:5555/callback", "")
 	if err == nil || !strings.Contains(err.Error(), "registration") {
 		t.Errorf("err = %v", err)
 	}
@@ -52,7 +54,7 @@ func TestRegisterは登録が断られたらその理由を伝える(t *testing.
 		w.Write([]byte(`{"error":"invalid_redirect_uri","error_description":"no loopback"}`))
 	}))
 	defer srv.Close()
-	_, err := Register(context.Background(), srv.Client(), AuthServer{RegistrationEndpoint: srv.URL}, "http://127.0.0.1:5555/callback", "")
+	_, err := Register(context.Background(), srv.Client(), &oauthex.AuthServerMeta{RegistrationEndpoint: srv.URL}, "http://127.0.0.1:5555/callback", "")
 	if err == nil || !strings.Contains(err.Error(), "invalid_redirect_uri") || !strings.Contains(err.Error(), "no loopback") {
 		t.Errorf("err = %v", err)
 	}

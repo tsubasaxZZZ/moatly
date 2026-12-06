@@ -9,6 +9,8 @@ import (
 	"path/filepath"
 	"syscall"
 	"time"
+
+	"golang.org/x/oauth2"
 )
 
 // ErrSignInAgain は、更新できず、人がサインインし直す必要があること。
@@ -64,7 +66,7 @@ func (s Store) Renew(ctx context.Context, c *http.Client, now time.Time) (renewe
 }
 
 // withToken は、受け取ったトークン tok を状態に入れたもの（リフレッシュトークンが返らなければ前のものを残す）。
-func (st State) withToken(tok Token, now time.Time) State {
+func (st State) withToken(tok *oauth2.Token, now time.Time) State {
 	st.IssuedAt = now
 	st.ExpiresAt = time.Time{}
 	if tok.ExpiresIn > 0 {

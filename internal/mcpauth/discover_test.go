@@ -7,6 +7,8 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+
+	"github.com/modelcontextprotocol/go-sdk/oauthex"
 )
 
 func TestWWWAuthenticateのBearerからresource_metadataとscopeを取り出す(t *testing.T) {
@@ -89,8 +91,8 @@ func TestProtectedResourceMetadataのresourceがMCPのURLと合わなければ�
 			"/prm": `{"resource":"` + res + `","authorization_servers":["{URL}/as"]}`,
 		})
 		_, err := FindResource(context.Background(), srv.Client(), srv.URL+"/mcp", Challenge401{ResourceMetadata: srv.URL + "/prm"})
-		if err == nil || !strings.Contains(err.Error(), "does not match") {
-			t.Errorf("resource %s: err = %v, want does not match", res, err)
+		if err == nil || !strings.Contains(err.Error(), "got metadata resource") { // oauthex の文言
+			t.Errorf("resource %s: err = %v, want got metadata resource", res, err)
 		}
 	}
 }
@@ -159,12 +161,12 @@ func Test認可サーバーのメタデータのissuerがちがえば断る(t *t
 
 func Testこのマシンの外のhttpの宛先は読まない(t *testing.T) {
 	_, err := FindResource(context.Background(), http.DefaultClient, "https://mcp.example.com/mcp", Challenge401{ResourceMetadata: "http://mcp.example.com/prm"})
-	if err == nil || !strings.Contains(err.Error(), "https") {
+	if err == nil || !strings.Contains(strings.ToLower(err.Error()), "https") { // oauthex は「HTTPS」と書く
 		t.Errorf("FindResource: err = %v, want https", err)
 	}
 	srv := asServer(t, "/.well-known/oauth-authorization-server", "", strings.Replace(asDoc, `"{URL}/token"`, `"http://as.example.com/token"`, 1))
 	_, err = FindAuthServer(context.Background(), srv.Client(), srv.URL)
-	if err == nil || !strings.Contains(err.Error(), "https") {
+	if err == nil || !strings.Contains(strings.ToLower(err.Error()), "https") { // oauthex は「HTTPS」と書く
 		t.Errorf("FindAuthServer: err = %v, want https", err)
 	}
 }
@@ -181,14 +183,27 @@ func TestSafeURLはhttpsとこのマシンのhttpだけを通す(t *testing.T) {
 }
 
 func TestScopeは401のscopeを先に無ければscopesSupportedを使う(t *testing.T) {
-	res := Resource{ScopesSupported: []string{"rhcw:read", "offline_access"}}
+	res := &oauthex.ProtectedResourceMetadata{ScopesSupported: []string{"rhcw:read", "offline_access"}}
 	if got := PickScope(Challenge401{Scope: "a b"}, res); got != "a b" {
 		t.Errorf("with challenge scope: %q", got)
 	}
 	if got := PickScope(Challenge401{}, res); got != "rhcw:read offline_access" {
 		t.Errorf("without challenge scope: %q", got)
 	}
-	if got := PickScope(Challenge401{}, Resource{}); got != "" {
+	if got := PickScope(Challenge401{}, &oauthex.ProtectedResourceMetadata{}); got != "" {
 		t.Errorf("none: %q", got)
+	}
+}
+
+func TestProtectedResourceMetadataのresourceはMCPのURLとちょうど同じでなければ断る(t *testing.T) {
+	// RFC 9728 3.3: resource は、メタデータを取りに行くのに使った resource の識別子と同じでなければならない
+	// （W43 から。前は MCP の URL を含む上のパスも受けていた）
+	for _, res := range []string{"{URL}", "{URL}/", "{URL}/mcp/"} {
+		srv := serveJSON(t, map[string]string{
+			"/.well-known/oauth-protected-resource/mcp": `{"resource":"` + res + `","authorization_servers":["{URL}/as"]}`,
+		})
+		if _, err := FindResource(context.Background(), srv.Client(), srv.URL+"/mcp", Challenge401{}); err == nil {
+			t.Errorf("resource %s: accepted", res)
+		}
 	}
 }

@@ -32,6 +32,7 @@ func refreshServer(t *testing.T, calls *atomic.Int32, rotate bool, status int) *
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		n := calls.Add(1)
 		r.ParseForm()
+		w.Header().Set("Content-Type", "application/json") // RFC 6749 5.1
 		if status != 0 {
 			w.WriteHeader(status)
 			w.Write([]byte(`{"error":"invalid_grant"}`))

@@ -57,7 +57,7 @@ func TestRefreshはリフレッシュトークンとresource付きで更新す�
 	if err != nil {
 		t.Fatal(err)
 	}
-	if tok.AccessToken != "at-2" || tok.RefreshToken != "" {
+	if tok.AccessToken != "at-2" || tok.RefreshToken != "rt-1" { // 応答に無ければ前のもの
 		t.Errorf("token = %+v", tok)
 	}
 	want := url.Values{"grant_type": {"refresh_token"}, "refresh_token": {"rt-1"}, "client_id": {"cid"}, "resource": {"https://mcp.example.com/mcp"}}

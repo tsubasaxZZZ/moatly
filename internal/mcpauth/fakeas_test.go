@@ -9,6 +9,8 @@ import (
 	"strings"
 	"sync"
 	"testing"
+
+	"golang.org/x/oauth2"
 )
 
 // fakeAS は、偽の MCP（/mcp）と、その認可サーバー（/as）を 1 つのサーバーで演じる。
@@ -82,7 +84,7 @@ func (f *fakeAS) serve(w http.ResponseWriter, r *http.Request) {
 	case "/as/token":
 		r.ParseForm()
 		f.token = r.PostForm
-		if Challenge(r.PostForm.Get("code_verifier")) != f.challenge || r.PostForm.Get("code") != "code-1" {
+		if oauth2.S256ChallengeFromVerifier(r.PostForm.Get("code_verifier")) != f.challenge || r.PostForm.Get("code") != "code-1" {
 			w.WriteHeader(400)
 			js(map[string]any{"error": "invalid_grant"})
 			return

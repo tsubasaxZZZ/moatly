@@ -2,6 +2,7 @@ package mcpauth
 
 import (
 	"context"
+	"crypto/rand"
 	"errors"
 	"fmt"
 	"io"
@@ -10,6 +11,9 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/modelcontextprotocol/go-sdk/oauthex"
+	"golang.org/x/oauth2"
 )
 
 // ErrNoSignIn は、MCP のサーバーがサインインを求めない（401 を返さない）こと。
@@ -73,25 +77,9 @@ func (si SignIn) Run(ctx context.Context, mcpURL string, s Store) error {
 	if err != nil {
 		return err
 	}
-	verifier, state := NewVerifier(), randomString(24)
-	q := url.Values{
-		"response_type":         {"code"},
-		"client_id":             {client.ID},
-		"redirect_uri":          {cb.RedirectURI()},
-		"code_challenge":        {Challenge(verifier)},
-		"code_challenge_method": {"S256"},
-		"state":                 {state},
-		"resource":              {res.Resource},
-	}
-	if scope != "" {
-		q.Set("scope", scope)
-	}
-	authURL := as.AuthorizationEndpoint
-	if strings.Contains(authURL, "?") {
-		authURL += "&" + q.Encode()
-	} else {
-		authURL += "?" + q.Encode()
-	}
+	verifier, state := oauth2.GenerateVerifier(), rand.Text()
+	authURL := oauthConfig(as.AuthorizationEndpoint, as.TokenEndpoint, client, cb.RedirectURI(), scope).AuthCodeURL(state,
+		oauth2.S256ChallengeOption(verifier), oauth2.SetAuthURLParam("resource", res.Resource))
 	fmt.Fprintf(si.Out, "Sign in to %s in your browser. If it does not open, open this URL:\n\n  %s\n\nWaiting for the sign-in (up to %s)...\n", mcpURL, authURL, si.Timeout)
 	if si.OpenBrowser != nil {
 		_ = si.OpenBrowser(authURL) // 開けなくても、上の URL を人が開ける
@@ -133,7 +121,7 @@ func portOf(redirectURI string) int {
 // 認可サーバーが Client ID Metadata Document に対応すれば、登録せずに ClientMetadataURL を client_id に使う。
 // 対応しなければ Dynamic Client Registration。前に登録したクライアントは、同じ認可サーバーで、
 // 同じリダイレクトの URI で受けられるときだけ使い回す。
-func pickClient(ctx context.Context, c *http.Client, as AuthServer, prev State, redirectURI, scope string) (Client, error) {
+func pickClient(ctx context.Context, c *http.Client, as *oauthex.AuthServerMeta, prev State, redirectURI, scope string) (Client, error) {
 	if as.ClientIDMetadataDocumentSupported {
 		return Client{ID: ClientMetadataURL, Kind: ClientCIMD}, nil
 	}

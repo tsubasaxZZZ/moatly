@@ -4,6 +4,8 @@ package launch
 //   [x] 最後にランタイムを exec し、作業フォルダを /work に読み取り専用でマウントし、エージェントの命令を渡す
 //   [x] --rw（または設定の workdir: rw）なら /work に書ける
 //   [x] 作業フォルダはシンボリックリンクを解決した実体のパスでマウントする
+//   [x] --rw で作業フォルダの直下に .git（フォルダ・ファイル）があれば、/work/.git に読み取り専用で重ねる
+//   [x] --rw で .git がシンボリックリンクなら、理由と直し方を示して止め、エージェントを起動しない
 //   [x] ホームで起動したら、常に止める。案内は「プロジェクトのフォルダで動かす」だけで --force は出さない（設定・データの置き場所をホームの外に置いたときも）
 //   [x] 作業フォルダが設定の置き場所（~/.config/moatly・XDG_CONFIG_HOME・MOATLY_CONFIG のフォルダ）やデータの置き場所（~/.local/share/moatly・XDG_DATA_HOME）と同じ・中・親なら止める。リンクから入っても、置き場所がリンクの先でも
 //   [x] ホームを指すシンボリックリンクのフォルダでも止める
@@ -40,6 +42,7 @@ import (
 
 	"github.com/tsubasaxZZZ/moatly/internal/config"
 	"github.com/tsubasaxZZZ/moatly/internal/runtime"
+	"github.com/tsubasaxZZZ/moatly/internal/sandbox"
 )
 
 // testHost は、一時のフォルダと偽物のランタイムで Run を動かすための準備。
@@ -185,6 +188,43 @@ func TestRun_rwなら作業フォルダに書ける(t *testing.T) {
 	h.writeConfig("workdir: rw\n")
 	if args := h.mustRun(Options{}); !hasArgPair(args, "--mount", "type=bind,src="+h.work+",dst=/work") {
 		t.Errorf("exec = %q, want 設定の workdir: rw で書けるマウント", args)
+	}
+}
+
+func TestRun_rwで作業フォルダにgitがあれば読み取り専用で重ねる(t *testing.T) {
+	for name, create := range map[string]func(p string) error{
+		"フォルダ": func(p string) error { return os.Mkdir(p, 0o700) },
+		"ファイル": func(p string) error { return os.WriteFile(p, []byte("gitdir: /elsewhere\n"), 0o600) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			h := newTestHost(t)
+			if err := create(filepath.Join(h.work, ".git")); err != nil {
+				t.Fatal(err)
+			}
+			args := h.mustRun(Options{RW: true})
+			if !hasArgPair(args, "--mount", "type=bind,src="+filepath.Join(h.work, ".git")+",dst=/work/.git,readonly") {
+				t.Errorf("exec = %q, want /work/.git の読み取り専用のマウント", args)
+			}
+		})
+	}
+}
+
+func TestRun_rwでgitがシンボリックリンクなら理由と直し方を示して止まる(t *testing.T) {
+	h := newTestHost(t)
+	if err := os.Symlink(filepath.Join(h.home, "elsewhere"), filepath.Join(h.work, ".git")); err != nil {
+		t.Fatal(err)
+	}
+	err := h.run(Options{RW: true})
+	if !errors.Is(err, sandbox.ErrGitNotPlain) {
+		t.Fatalf("Run() error = %v, want ErrGitNotPlain", err)
+	}
+	for _, want := range []string{"symbolic link", "without --rw"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("error = %q, want %q を含む", err, want)
+		}
+	}
+	if h.execArgs != nil {
+		t.Errorf("exec = %q, want エージェントを起動しない", h.execArgs)
 	}
 }
 

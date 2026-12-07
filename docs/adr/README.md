@@ -36,6 +36,7 @@ This folder records the design decisions behind moatly: what was decided, why, a
 | 0028 | [Integration tests in Go and testscript](0028-integration-tests-in-go-and-testscript.md) | Accepted |
 | 0029 | [Remote MCP servers go through the split relay; tokens stay on the relay](0029-remote-mcp-through-the-relay.md) | Accepted |
 | 0030 | [MCP servers that use OAuth: a person signs in on the host, and moatly on the host renews the token](0030-mcp-oauth-sign-in-on-the-host.md) | Accepted |
+| 0031 | [With `--rw`, `.git` stays read-only; other files that run later are documented](0031-git-read-only-with-rw.md) | Accepted |
 
 ## Adding an ADR
 

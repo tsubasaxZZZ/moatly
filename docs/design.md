@@ -16,7 +16,7 @@ So moatly does not rely on the agent behaving well. It relies on what the agent 
 | Goal | What it means |
 |---|---|
 | Data goes out only through the ways out the user allows | The agent has no route out. It reaches only the LLM relay and, if the user enables a profile, an allow-listed proxy. What the agent sends there is not inspected, so the user decides which of them to trust with the data. |
-| The agent touches only the work folder | The agent sees only the current folder, read-only by default. It runs without root, without capabilities, on a read-only image. With `--rw` it can change files that later run on the host, such as `.git/hooks`. |
+| The agent touches only the work folder | The agent sees only the current folder, read-only by default. It runs without root, without capabilities, on a read-only image. With `--rw` it can change files that later run on the host, such as a `Makefile`; `.git` stays read-only. |
 | Secrets are kept out of the agent's container | API keys are not put in the agent's container, as a variable or as a file. Only the relay that needs a key holds it. |
 
 Design rules that follow from this:
@@ -192,6 +192,7 @@ No container gets a capability back. Both LLM relays run as root inside their co
 ### Mounts
 
 - **The current folder is mounted at `/work`, read-only by default.** `--rw` (or `workdir: rw` in the settings file) makes it writable.
+- **With `--rw`, the `.git` at the top of the work folder is mounted read-only on top of `/work/.git`** (a folder, or the `gitdir:` file of a git worktree), after the `/work` mount. Changes to `.git/hooks` and `.git/config` do not show in `git diff` and run on the host as soon as the person types `git status`. If `.git` is a symbolic link, moatly does not start with `--rw`. A `.git` further down, or one the agent creates, is not covered (see [0031](adr/0031-git-read-only-with-rw.md)).
 - **moatly refuses to start in your home folder, in `/`, or in any folder above your home.** Mounting those would show `~/.ssh` and other secrets to the agent. There is no option to override this; run moatly in a project folder.
 - **moatly refuses a work folder that is, is inside, or contains its own folders:** the settings folder (`~/.config/moatly`, or the folder of `XDG_CONFIG_HOME` or `MOATLY_CONFIG`) and the data folder (`~/.local/share/moatly`, or under `XDG_DATA_HOME`). The agent could read the API key there, and with `--rw` rewrite the settings to widen the next run. Both are compared by their real paths.
 - **Paths are resolved through symbolic links before planning**, so a link cannot point the mount at a broader or different folder.

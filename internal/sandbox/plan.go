@@ -22,6 +22,10 @@ var ErrWorkDirTooBroad = errors.New("work dir is too broad")
 // ErrWorkDirHoldsMoatly は、作業フォルダが moatly の設定・データの置き場所と重なるときのエラー。
 var ErrWorkDirHoldsMoatly = errors.New("work dir overlaps an moatly folder")
 
+// ErrGitNotPlain は、--rw のとき、作業フォルダの直下の .git がフォルダでもファイルでもない（シンボリックリンクなど）ときのエラー。
+// 何を指すか分からず、読み取り専用で重ねても守れるとは限らない。
+var ErrGitNotPlain = errors.New(".git is neither a folder nor a file")
+
 // Input は計画を立てるための入力。
 type Input struct {
 	WorkDir string // moatly を実行したフォルダ
@@ -31,7 +35,20 @@ type Input struct {
 	StateDir string
 	// Protected は、作業フォルダと重なってはいけないフォルダ（moatly の設定・データの置き場所。実体のパス）
 	Protected []string
+	// Git は、作業フォルダの直下の .git が何か（呼ぶ側が os.Lstat で調べる。計画はファイルシステムに触らない）
+	Git GitEntry
 }
+
+// GitEntry は、作業フォルダの直下の .git の種類。
+type GitEntry int
+
+const (
+	GitNone    GitEntry = iota // 無い
+	GitDir                     // フォルダ（ふつうのリポジトリ）
+	GitFile                    // ファイル（git worktree などの gitdir: を書いたもの）
+	GitSymlink                 // シンボリックリンク
+	GitOther                   // フォルダでもファイルでもシンボリックリンクでもないもの
+)
 
 // Mount はホストのフォルダをコンテナの中に見せる指定。
 type Mount struct {
@@ -73,10 +90,19 @@ func Plan(in Input) (Spec, error) {
 	if tooBroad(in.WorkDir, in.Home) {
 		return Spec{}, fmt.Errorf("%w: %s", ErrWorkDirTooBroad, in.WorkDir)
 	}
+	mounts := []Mount{{Source: in.WorkDir, Target: "/work", ReadOnly: !in.RW}}
+	if in.RW {
+		// .git のフックや設定は git diff に出ず、あとで人が手元で git を打つだけで柵の外で動く。
+		// /work は書けるまま、.git だけを読み取り専用で重ねる（/work のあとに置かないと隠れる）
+		switch in.Git {
+		case GitDir, GitFile:
+			mounts = append(mounts, Mount{Source: filepath.Join(in.WorkDir, ".git"), Target: "/work/.git", ReadOnly: true})
+		case GitSymlink, GitOther:
+			return Spec{}, fmt.Errorf("%w: %s", ErrGitNotPlain, filepath.Join(in.WorkDir, ".git"))
+		}
+	}
 	return Spec{
-		Mounts: []Mount{
-			{Source: in.WorkDir, Target: "/work", ReadOnly: !in.RW},
-		},
+		Mounts:              mounts,
 		Networks:            []string{NetworkInternal},
 		SessionDir:          sessionDir(in.StateDir, in.WorkDir),
 		DropAllCapabilities: true,

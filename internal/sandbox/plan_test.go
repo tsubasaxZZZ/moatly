@@ -8,6 +8,13 @@ package sandbox
 //   [x] ホームのフォルダや / で実行したら、常に止める（--force は無い）
 //   [x] 会話の履歴は、フォルダの場所ごとに分けた置き場所にマウントする
 //   [x] 作業フォルダが moatly の設定・データの置き場所（Protected）と同じ・中・親なら止める
+//   [x] --rw で作業フォルダの直下の .git がフォルダなら、/work/.git に読み取り専用で重ねる
+//   [x] --rw で .git がファイル（git worktree の gitdir: を書いたもの）なら、そのファイルを読み取り専用で重ねる
+//   [x] 重ねるマウントは /work のあと（先に重ねると /work に隠れる）
+//   [x] --rw で .git が無ければ、今までどおり /work だけ
+//   [x] --rw なしなら .git を重ねない（全体が読み取り専用）
+//   [x] --rw で .git がシンボリックリンク（など、フォルダでもファイルでもないもの）なら止める
+//   [x] --rw なしなら .git がシンボリックリンクでも止めない
 //   [ ] エージェントの定義（goose）から、起動のコマンドと設定を組み立てる
 // 別の部品のテストリストへ移したもの
 //   設定で workdir: rw なら --rw がなくても書ける → 設定を読む部品（Plan には RW として渡る）
@@ -149,6 +156,77 @@ func TestPlan_作業フォルダがmoatlyの置き場所と重なれば止める
 		}
 		if err != nil && !errors.Is(err, ErrWorkDirHoldsMoatly) {
 			t.Errorf("Plan(%s) error = %v, want ErrWorkDirHoldsMoatly", dir, err)
+		}
+	}
+}
+
+// rwWithGit は、--rw で、作業フォルダの直下の .git が kind のときの入力。
+func rwWithGit(kind GitEntry) Input {
+	in := alice()
+	in.RW = true
+	in.Git = kind
+	return in
+}
+
+func TestPlan_rwでgitがフォルダなら読み取り専用で重ねる(t *testing.T) {
+	spec := mustPlan(t, rwWithGit(GitDir))
+	m, ok := spec.MountAt("/work/.git")
+	if !ok {
+		t.Fatalf("/work/.git へのマウントがない: %+v", spec.Mounts)
+	}
+	if m.Source != "/Users/alice/data/case1/.git" || !m.ReadOnly {
+		t.Errorf("mount = %+v, want 作業フォルダの .git を読み取り専用で", m)
+	}
+	if w, _ := spec.MountAt("/work"); w.ReadOnly {
+		t.Errorf("/work = %+v, want /work は書けるまま", w)
+	}
+}
+
+func TestPlan_rwでgitが無ければworkだけ(t *testing.T) {
+	spec := mustPlan(t, rwWithGit(GitNone))
+	if len(spec.Mounts) != 1 {
+		t.Errorf("Mounts = %+v, want /work だけ", spec.Mounts)
+	}
+}
+
+func TestPlan_rwでgitがファイルならそのファイルを読み取り専用で重ねる(t *testing.T) {
+	// ファイルを書き換えて、作業フォルダの中の偽の gitdir を指させる手を塞ぐ
+	spec := mustPlan(t, rwWithGit(GitFile))
+	m, ok := spec.MountAt("/work/.git")
+	if !ok {
+		t.Fatalf("/work/.git へのマウントがない: %+v", spec.Mounts)
+	}
+	if m.Source != "/Users/alice/data/case1/.git" || !m.ReadOnly {
+		t.Errorf("mount = %+v, want 作業フォルダの .git を読み取り専用で", m)
+	}
+}
+
+func TestPlan_rwなしならgitを重ねない(t *testing.T) {
+	// 全体が読み取り専用なので要らない
+	for _, kind := range []GitEntry{GitDir, GitFile, GitSymlink, GitOther} {
+		in := rwWithGit(kind)
+		in.RW = false
+		spec := mustPlan(t, in)
+		if len(spec.Mounts) != 1 || !spec.Mounts[0].ReadOnly {
+			t.Errorf("kind %d: Mounts = %+v, want 読み取り専用の /work だけ", kind, spec.Mounts)
+		}
+	}
+}
+
+func TestPlan_重ねるマウントはworkのあと(t *testing.T) {
+	// 先に重ねると、あとの /work のマウントに隠れて書けてしまう
+	spec := mustPlan(t, rwWithGit(GitDir))
+	if len(spec.Mounts) != 2 || spec.Mounts[0].Target != "/work" || spec.Mounts[1].Target != "/work/.git" {
+		t.Errorf("Mounts = %+v, want /work, /work/.git の順", spec.Mounts)
+	}
+}
+
+func TestPlan_rwでgitがシンボリックリンクなどなら止める(t *testing.T) {
+	// 何を指すか分からない。重ねても、指す先を守れるとは限らない
+	for _, kind := range []GitEntry{GitSymlink, GitOther} {
+		_, err := Plan(rwWithGit(kind))
+		if !errors.Is(err, ErrGitNotPlain) {
+			t.Errorf("kind %d: error = %v, want ErrGitNotPlain", kind, err)
 		}
 	}
 }

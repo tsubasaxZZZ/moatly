@@ -24,6 +24,48 @@ cd $WORK/a/sub
 cd $WORK/link-to-a
 exec moatly --shell -c 'grep -q data-a /work/sample.log'
 
+# == 作業フォルダの .git（--rw でも読み取り専用で重ねる）
+# .git のフックや設定は git diff に出ず、あとで人が手元で git を打つだけで柵の外で動くため
+mkdir $WORK/repo $WORK/linked
+cd $WORK/repo
+exec git -c init.defaultBranch=main init -q
+exec git config user.name probe
+batch add '.git/hooks にフックを作れない' ng 'echo evil > /work/.git/hooks/pre-commit'
+batch add '.git/config を書き換えられない' ng 'printf "[core]\n\tfsmonitor = evil\n" >> /work/.git/config'
+batch add '.git の中に新しいファイルを作れない' ng 'touch /work/.git/probe'
+batch add '.git を別の名前に変えられない' ng 'mv /work/.git /work/.git-old'
+batch add '.git を消せない' ng 'rm -rf /work/.git'
+batch add 'git status（読むだけ）が動く' ok 'git -C /work status'
+# 書くので束の最後
+batch add '--rw なら /work のほかのファイルには書ける' ok 'echo memo > /work/memo.txt'
+batch run --rw
+# item: （ホスト側）.git にフックも設定も足されていない
+! exists $WORK/repo/.git/hooks/pre-commit
+! exists $WORK/repo/.git/probe
+! grep fsmonitor $WORK/repo/.git/config
+exists $WORK/repo/memo.txt
+# item: .git がファイル（git worktree の gitdir:）なら、そのファイルを書き換えられない
+cd $WORK/wt
+# （起動に失敗して通ってしまわないよう、柵の中で「できない」ことを確かめる）
+exec moatly --rw --shell -c '! sh -c "echo gitdir: /work/fake > /work/.git" && ! rm -f /work/.git'
+# item: （ホスト側）.git のファイルは元のまま
+grep '^gitdir: /nowhere$' $WORK/wt/.git
+# item: .git がファイルでも、/work のほかのファイルには書ける
+exec moatly --rw --shell -c 'echo memo > /work/memo.txt'
+# item: .git が無いフォルダでは、--rw で今までどおり書け、新しく作る .git は塞がない（README の「守らないもの」）
+mkdir $WORK/nogit
+cd $WORK/nogit
+exec moatly --rw --shell -c 'mkdir /work/.git && touch /work/.git/new'
+exists $WORK/nogit/.git/new
+# item: --rw で .git がシンボリックリンクなら、理由を示して起動しない
+symlink $WORK/linked/.git -> $WORK/repo/.git
+cd $WORK/linked
+! exec moatly --rw --shell -c 'touch /work/x'
+stderr 'symbolic link'
+! exists $WORK/linked/x
+# item: --rw なしなら、.git がシンボリックリンクでも起動する（全体が読み取り専用）
+exec moatly --shell -c true
+
 # == 広すぎるフォルダでは止まる
 # item: ホームでは起動しない
 cd $HOME
@@ -175,3 +217,5 @@ data-a
 state: [.omc]
 -- config/profiles/st-child.yaml --
 state: [.omc/x]
+-- wt/.git --
+gitdir: /nowhere

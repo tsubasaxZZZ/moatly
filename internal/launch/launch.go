@@ -106,10 +106,19 @@ func Run(opts Options, h Host) error {
 		}
 		protected = append(protected, real)
 	}
-	spec, err := sandbox.Plan(sandbox.Input{WorkDir: work, Home: home, RW: r.WorkdirRW, StateDir: stateDir, Protected: protected})
+	git, err := gitEntry(work)
+	if err != nil {
+		return err
+	}
+	spec, err := sandbox.Plan(sandbox.Input{WorkDir: work, Home: home, RW: r.WorkdirRW, StateDir: stateDir, Protected: protected, Git: git})
 	if err != nil {
 		if errors.Is(err, sandbox.ErrWorkDirHoldsMoatly) {
 			return fmt.Errorf("%w\nmoatly keeps its settings and secrets there; run it in a project folder outside them", err)
+		}
+		if errors.Is(err, sandbox.ErrGitNotPlain) {
+			return fmt.Errorf("%w\nwith --rw, moatly mounts .git read-only so the agent cannot change git hooks or settings, "+
+				"but a symbolic link (or another special file) could point anywhere; "+
+				"run without --rw, or replace .git with the folder or file it points to, or use a copy of the folder", err)
 		}
 		if errors.Is(err, sandbox.ErrWorkDirTooBroad) {
 			return fmt.Errorf("%w\nmoatly shows the current folder to the agent; run it in a project folder instead", err)
@@ -522,4 +531,23 @@ func withEnv(env map[string]string, k, v string) map[string]string {
 		out[ek] = ev
 	}
 	return out
+}
+
+// gitEntry は、作業フォルダの直下の .git が何かを調べる（シンボリックリンクはたどらない）。
+func gitEntry(work string) (sandbox.GitEntry, error) {
+	fi, err := os.Lstat(filepath.Join(work, ".git"))
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		return sandbox.GitNone, nil
+	case err != nil:
+		return sandbox.GitNone, err
+	case fi.IsDir():
+		return sandbox.GitDir, nil
+	case fi.Mode().IsRegular():
+		return sandbox.GitFile, nil
+	case fi.Mode()&fs.ModeSymlink != 0:
+		return sandbox.GitSymlink, nil
+	default:
+		return sandbox.GitOther, nil
+	}
 }

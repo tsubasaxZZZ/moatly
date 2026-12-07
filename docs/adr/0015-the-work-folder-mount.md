@@ -18,5 +18,5 @@ moatly shows the agent the folder it is started in. The agent must not see more 
 ## Consequences
 
 - Starting moatly in the wrong place fails safely, and the user runs it in a project folder instead.
-- With `--rw`, the agent can change files that later run on the host. This is documented as not protected; the user reviews what an `--rw` run changed.
+- With `--rw`, the agent can change files that later run on the host. This is documented as not protected; the user reviews what an `--rw` run changed. ([0031](0031-git-read-only-with-rw.md) later kept `.git` read-only even with `--rw`.)
 - There is no way to give the agent the whole home folder.

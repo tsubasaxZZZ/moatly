@@ -218,7 +218,7 @@ Finish with a short report in three parts:
 2. **What you asked the person to do**, and whether it is done (for example: `ollama pull qwen3-coder:30b`, the API key file).
 3. **What is left**, with the exact command or the `moatly doctor` check that is still failing.
 
-Then tell them how to start: `cd` into the folder they want the agent to look at, and run `moatly` (read-only) or `moatly --rw` (the agent may write there). Profiles (`-p`) let the agent reach more destinations; enabling one is their decision.
+Then tell them how to start: `cd` into the folder they want the agent to look at, and run `moatly` (read-only) or `moatly --rw` (the agent may write there, except `.git`, which stays read-only). Profiles (`-p`) let the agent reach more destinations; enabling one is their decision.
 
 ## When something goes wrong
 

@@ -22,7 +22,7 @@ moatly runs the agent (goose by default) in a container. The container talks to 
 It limits the agent in both directions:
 
 - **Data goes out only through the ways out you allow.** The agent sits on a network with no route out. It reaches only the LLM relay and, if you enable a profile, an allow-listed proxy. Anything the agent can read can reach those, so the data stays with you and them only if you trust the LLM and every destination you allow.
-- **The agent touches only the current folder.** It sees the current folder, read-only by default, and no other folder of yours. It runs without root, without capabilities, on a read-only image, and API keys are not put in its container. If you keep the folder read-only, the agent cannot change your files; with `--rw` it can change files that later run on your machine.
+- **The agent touches only the current folder.** It sees the current folder, read-only by default, and no other folder of yours. It runs without root, without capabilities, on a read-only image, and API keys are not put in its container. If you keep the folder read-only, the agent cannot change your files; with `--rw` it can change files that later run on your machine. `.git` stays read-only even with `--rw`.
 
 See [What moatly does not protect against](#what-moatly-does-not-protect-against) before you rely on it.
 
@@ -78,7 +78,7 @@ moatly creates the networks and the relay containers when an agent starts, and r
 
 | From inside the moatly | Result |
 |---|---|
-| The current folder at `/work` | ✅ read. Write only with `--rw` |
+| The current folder at `/work` | ✅ read. Write only with `--rw`; `.git` stays read-only |
 | The parent folder, or any other folder | ❌ not mounted |
 | Your home folder or `/` as the work folder | ❌ moatly refuses to start. Run it in a project folder |
 | LLM via `moatly-llm`: `/v1/models`, `/v1/chat/completions` (and for Ollama: `/api/version`, `/api/tags`, `/api/show`, `/api/chat`) | ✅ |
@@ -185,7 +185,7 @@ Run moatly in the folder you want the agent to look at:
 ```sh
 cd ~/cases/1234
 moatly                         # start the default agent (goose); /work is read-only
-moatly --rw                    # let the agent write to this folder
+moatly --rw                    # let the agent write to this folder (.git stays read-only)
 moatly -p docs                 # also use the "docs" profile: its destinations and tools (-p can be repeated)
 moatly goose --resume          # pass arguments to the agent (runs: goose session --resume)
 moatly --shell                 # open a shell inside the moatly (for checking and debugging)
@@ -503,7 +503,9 @@ The command runs in the moatly agent image, so the program must be in that image
 
 - **What the agent sends to the LLM and to the destinations you allow.** Anything the agent can read can reach them, and moatly does not inspect it. What happens to it there is up to them. This includes a remote LLM you approved with `remote_approved`.
 - **Other sites behind an allowed destination.** The proxy checks only the name the agent asks for (`host:443`) and does not look inside the encrypted connection. Other sites served from the same addresses, such as sites behind the same CDN, can be reached through a connection to an allowed name.
-- **Files changed with `--rw`.** With `--rw`, the agent can change any file in the work folder, including `.git/hooks`, `.git/config`, build scripts and `Makefile`. Those run on your machine, outside the sandbox, when you later run git or a build there. Review what an `--rw` run changed as you would review someone else's code, before you use it.
+- **Files changed with `--rw`.** With `--rw`, moatly mounts the `.git` at the top of the work folder read-only on top of `/work` (a folder, or the `.git` file of a git worktree), because changes to `.git/hooks` and `.git/config` do not show in `git diff` and run as soon as you type `git status` or `git commit` on your machine. The agent therefore cannot commit; do that yourself after review. If `.git` is a symbolic link, moatly does not start with `--rw`.
+  The agent can still change everything else in the work folder: source code, build scripts, `Makefile`, `.envrc`, the scripts in `package.json`, `.vscode/tasks.json` and so on. These show in `git diff`, but they run on your machine, outside the sandbox, when you later build, test or open the folder there. moatly also does not protect a `.git` further down in the work folder (a nested repository) or a `.git` the agent creates; the `git status` of your repository shows them as untracked folders.
+  `--rw` is safest in an empty folder for results, or in a copy of a folder. If you use it in a git repository, review `git diff` and `git status` as you would review someone else's code, before you use the result.
 - **Copies in the conversation history.** The session folder (`~/.local/share/moatly/sessions/<folder name>-<id>/`) keeps copies of what the agent read. moatly does not remove it, not even with `moatly down`. Delete it yourself when you no longer need it.
 - **Profiles at build time.** `tools`, `packages` and `containerfile` run when moatly builds the agent image, outside the sandbox and with network access. Enable only profiles you trust as much as a program you install.
 - **Holes in the container runtime, the kernel or the VM.** A vulnerability in Podman, Docker, the Linux kernel or the VM they run in can break the sandbox. On macOS with a rootful Podman machine, the agent can also reach services inside the VM (see [Known limits](#security-model-and-known-limits)).

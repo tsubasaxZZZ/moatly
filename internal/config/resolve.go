@@ -38,6 +38,10 @@ type LLMEndpoint struct {
 	URL     string
 	Model   string
 	Context int
+	// InsecureSkipVerify は、https の LLM の証明書を確かめない（llm.insecure_skip_verify）
+	InsecureSkipVerify bool
+	// CAFile は、https の LLM の証明書を確かめるのに足す CA の PEM のファイル（llm.ca_file。絶対パス。無ければ空）
+	CAFile string
 }
 
 // Resolve は設定ファイルの中身とコマンドの引数から、実際に使う設定を決める。
@@ -54,7 +58,7 @@ func Resolve(cfg Config, flags Flags, profiles ProfileSource) (Resolved, error) 
 	if !ep.Local && cfg.LLM.RemoteApproved != cfg.LLM.URL {
 		return Resolved{}, fmt.Errorf("%w: %s", ErrRemoteNotApproved, cfg.LLM.URL)
 	}
-	r.LLM = LLMEndpoint{Endpoint: ep, URL: cfg.LLM.URL, Model: cfg.LLM.Model, Context: cfg.LLM.Context}
+	r.LLM = LLMEndpoint{Endpoint: ep, URL: cfg.LLM.URL, Model: cfg.LLM.Model, Context: cfg.LLM.Context, InsecureSkipVerify: cfg.LLM.InsecureSkipVerify, CAFile: cfg.LLM.CAFile}
 	if err := r.addMCP(cfg.MCP, ""); err != nil {
 		return Resolved{}, err
 	}

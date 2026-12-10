@@ -152,7 +152,9 @@ The back relay (`containers/llm/`) is a small Go program that uses only the stan
 - **The body is limited to 50 MB** (413 above that), enough for images sent as `data:` URLs.
 - **Headers.** The relay forwards only `Content-Type` and `Accept` from the agent, sets the `Host` header of the upstream, asks for an uncompressed answer, and adds `Authorization: Bearer <key>` when a key file exists (see [Secrets](#secrets)).
 - **Streaming answers are passed on as they arrive**, not collected first.
-- **An `https` upstream must present a certificate that the system's CA list trusts**; otherwise the request fails with 502.
+- **An `https` upstream must present a certificate that the CA list of the relay's image trusts**; otherwise the request fails with 502. A person can change this in the settings file, in one of two ways ([ADR 0032](adr/0032-llm-tls-private-ca-or-self-signed.md)); the back relay, the start-up check and `moatly doctor` always check the same way:
+  - `llm.ca_file`: a PEM file of CA certificates that are trusted in addition to that list, so the check stays on. moatly reads the file at start, copies it to `<data dir>/llm-ca/<SHA-256 of the content>/ca.pem`, and mounts that folder read-only into the back relay only (`LLM_CA_FILE`). The SHA-256 of the content is part of the relay's hash, so a changed file means a new relay.
+  - `llm.insecure_skip_verify: true`: no check at all (`LLM_INSECURE_SKIP_VERIFY=1`). It is part of the relay's hash, and moatly, the relay and `moatly doctor` all warn about it. The two settings cannot be written together.
 - **The log** has one line per request: the method, the path, the status code and, for a refused request, the reason. It never contains a body or the key.
 - **The image is built in two stages**: a pinned `golang` image compiles the program, and the result is copied onto a pinned distroless base that has the CA certificates and no shell.
 
@@ -227,7 +229,7 @@ Settings come from `~/.config/moatly/config.yaml` (or `$XDG_CONFIG_HOME/moatly/`
 
 | Source | Can widen the sandbox? |
 |---|---|
-| `~/.config/moatly/config.yaml` (`profiles`, `workdir`, `llm.remote_approved`, `mcp`) | Yes. This is the user's own file. `moatly mcp add` writes `mcp` only from a terminal. |
+| `~/.config/moatly/config.yaml` (`profiles`, `workdir`, `llm.remote_approved`, `llm.ca_file`, `llm.insecure_skip_verify`, `mcp`) | Yes. This is the user's own file. `moatly mcp add` writes `mcp` only from a terminal. |
 | `-p <profile>` and `--rw` on the command line | Yes. The user typed them. |
 | Profiles in `~/.config/moatly/profiles/` | Only when enabled by one of the two above. |
 | Environment variables that set a value | No. `MOATLY_LLM_URL`, `MOATLY_LLM_MODEL`, `MOATLY_LLM_CONTEXT`, `MOATLY_RUNTIME` and `MOATLY_AGENT` override one setting each, and none of them is a field that widens the sandbox. Those fields can be changed only in the settings file. |

@@ -5,7 +5,7 @@ package integration
 // 結合テストの土台: moatly と偽物の LLM（echo-llm）をビルドし、コンテナランタイムを決める。
 // MOATLY_RUNTIME=docker なら docker、それ以外（空・podman）なら podman。moatly 本体も同じ変数を見る。
 // 一時の設定（MOATLY_CONFIG）と置き場所（XDG_DATA_HOME）を使い、利用者の本物の設定には触れない。
-// テストは順に流す（net → agent → workdir → mcp）。どれも同じ組み合わせ（プロファイルなし）の proxy などを使うので、並べて流さない。
+// テストは順に流す（net → agent → workdir → mcp → oauth → tls）。どれも同じ組み合わせ（プロファイルなし）の proxy などを使うので、並べて流さない。
 
 import (
 	"crypto/sha256"

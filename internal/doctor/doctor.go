@@ -59,11 +59,11 @@ type Host struct {
 	GOOS     string // runtime.GOOS
 	Find     func(name string) (runtime.Found, error)
 	Engine   func(runtime.Found) Engine
-	IsOllama func(baseURL string) (bool, error)     // 起動と同じ判定（launch.IsOllama）
-	Get      func(url string) (int, []byte, error)  // LLM の一覧を読む（状態コードと本文）
-	Lstat    func(name string) (fs.FileInfo, error) // API キーのファイルを見る（中身は読まない）
-	Defs     fs.FS                                  // コンテナの定義（containers.FS）
-	Now      func() time.Time                       // 今の時刻（MCP のサインインの期限の目安）。nil なら time.Now
+	IsOllama func(baseURL string, t launch.LLMTLS) (bool, error)    // 起動と同じ判定（launch.IsOllama）
+	Get      func(url string, t launch.LLMTLS) (int, []byte, error) // LLM の一覧を読む（状態コードと本文）。証明書は t のとおりに確かめる
+	Lstat    func(name string) (fs.FileInfo, error)                 // API キーのファイルを見る（中身は読まない）
+	Defs     fs.FS                                                  // コンテナの定義（containers.FS）
+	Now      func() time.Time                                       // 今の時刻（MCP のサインインの期限の目安）。nil なら time.Now
 }
 
 // Run は、9 つの項目を確かめる。
@@ -88,6 +88,7 @@ type state struct {
 	ollama    bool            // LLM が Ollama
 	llmUp     bool            // LLM に届いた
 	connected bool            // ランタイムにつながった
+	llmTLS    launch.LLMTLS   // LLM の証明書の確かめ方（llm と model の問い合わせで同じものを使う）
 }
 
 // checkConfig は、設定ファイルを読めるかを確かめる。
@@ -214,7 +215,17 @@ func (s *state) checkLLM() Check {
 		c.Note = "your data will be sent to this server; an AI agent must not write this line"
 		return c
 	}
-	isOllama, err := s.h.IsOllama(ep.Origin())
+	// 証明書の確かめ方は、起動・中継と同じ（llm.ca_file の CA も、起動と同じ確かめで読む。読むだけ）
+	llmTLS, err := launch.LLMTLSFor(config.LLMEndpoint{InsecureSkipVerify: s.cfg.LLM.InsecureSkipVerify, CAFile: s.cfg.LLM.CAFile})
+	if err != nil {
+		// どの CA を信頼するかは人が決める。確かめ方が決まらないので、LLM には問い合わせない
+		c = fail(c, err.Error(), "a person fixes llm.ca_file in "+s.cfgShort+
+			" (a PEM file with the CA certificates that sign the LLM's certificate; not a symbolic link), or removes the line", true)
+		c.Note = "which CA to trust is a person's decision; an AI agent must not write or change this line"
+		return c
+	}
+	s.llmTLS = llmTLS
+	isOllama, err := s.h.IsOllama(ep.Origin(), s.llmTLS)
 	if err != nil {
 		fix := "start Ollama (open the Ollama app, or run: ollama serve)"
 		if !ep.Local {
@@ -224,10 +235,20 @@ func (s *state) checkLLM() Check {
 	}
 	s.llmUp = true
 	s.ollama = isOllama
+	target, kind := ep.Origin(), "Ollama"
 	if !isOllama {
-		return ok(c, s.cfg.LLM.URL+" (OpenAI-compatible)")
+		target, kind = s.cfg.LLM.URL, "OpenAI-compatible"
 	}
-	return ok(c, ep.Origin()+" (Ollama)")
+	if s.cfg.LLM.CAFile != "" {
+		// 警告ではない（確かめは保たれている）。何を足して確かめているかを見せる
+		kind += "; also trusting the CA certificates in " + short(s.h.Home, s.cfg.LLM.CAFile) + ", llm.ca_file"
+	}
+	detail := target + " (" + kind + ")"
+	if s.cfg.LLM.InsecureSkipVerify {
+		// 人が選んだ設定なので問題に数えない。ただし、何を失っているかと、誰が書く行かを毎回見せる
+		detail += " ⚠ TLS certificate not verified (llm.insecure_skip_verify; set by a person, an AI agent must not write this line)"
+	}
+	return ok(c, detail)
 }
 
 // checkModel は、設定のモデルが LLM にあるかを確かめる。
@@ -268,7 +289,7 @@ func (s *state) models() ([]string, error) {
 	if s.ollama {
 		u = s.ep.Origin() + "/api/tags"
 	}
-	status, body, err := s.h.Get(u)
+	status, body, err := s.h.Get(u, s.llmTLS)
 	if err != nil {
 		return nil, err
 	}

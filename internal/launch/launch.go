@@ -40,7 +40,7 @@ type Host struct {
 	Find     func(name string) (runtime.Found, error)
 	Engine   func(runtime.Found) Engine
 	Exec     func(path string, args []string) (int, error) // ランタイムを子のプロセスで動かし、終了コードを返す（端末をそのまま渡す）
-	IsOllama func(baseURL string) (bool, error)
+	IsOllama func(baseURL string, t LLMTLS) (bool, error)
 	Defs     fs.FS // コンテナの定義（containers.FS）
 	Stderr   io.Writer
 	TTY      bool
@@ -143,9 +143,16 @@ func Run(opts Options, h Host) error {
 	if _, err := eng.Output("version", "--format", "{{.Server.Version}}"); err != nil {
 		return fmt.Errorf("cannot connect to %s: %w\nnext: %s", found.Name, err, StartHint(found.Name))
 	}
-	relay, err := RelayFor(r.LLM, found.Runtime.HostName(), h.IsOllama)
+	llmTLS, err := LLMTLSFor(r.LLM)
 	if err != nil {
 		return err
+	}
+	relay, err := RelayFor(r.LLM, llmTLS, found.Runtime.HostName(), h.IsOllama)
+	if err != nil {
+		return err
+	}
+	if relay.InsecureSkipVerify {
+		fmt.Fprintln(h.Stderr, "moatly: "+InsecureWarning(r.LLM.URL))
 	}
 	// 外の MCP は、エージェントから前の中継の名前で届く（トークンは後ろの中継だけが持つ）
 	mcps := make([]MCPRelay, len(r.MCP))
@@ -193,6 +200,15 @@ func Run(opts Options, h Host) error {
 	if err != nil {
 		return err
 	}
+	// 後ろの中継だけが受け取るもの: API キーのフォルダと、llm.ca_file の CA のフォルダ（エージェントには渡さない）
+	backMounts := []sandbox.Mount{keyMount}
+	if llmTLS.CA != nil {
+		caMount, err := llmCA(stateDir, llmTLS)
+		if err != nil {
+			return err
+		}
+		backMounts = append(backMounts, caMount)
+	}
 	mcpServices := make([]mcpService, len(mcps))
 	for i, m := range mcps {
 		tokenMount, err := mcpToken(stateDir, m)
@@ -221,7 +237,7 @@ func Run(opts Options, h Host) error {
 	if _, derr := e.Down(set, LiveLeases(stateDir), false); derr != nil {
 		warnCleanup(h.Stderr, derr)
 	}
-	err = e.prepareSet(set, r, relay, hashes, keyMount, rootless, mcpServices)
+	err = e.prepareSet(set, r, relay, hashes, backMounts, rootless, mcpServices)
 	if err == nil && isProfileImage(agentImage) {
 		// イメージを最後に使った日（片付けの判断に使う）。書けなくても起動は止めない
 		_ = RecordImageUse(stateDir, agentImage, h.now())
@@ -292,9 +308,9 @@ func warnCleanup(stderr io.Writer, err error) {
 // 前の中継をそのネットワークに別名 moatly-llm でつなぐ。
 //
 // 中継は前と後ろの 2 つのコンテナで、同じイメージ（LLM_ROLE で役割を選ぶ）を上流ごとの名前付きボリュームの unix ソケットでつなぐ。
-//   - 後ろ（moatly-llmup-<hash>）: 宛先・model・キーを持ち、ソケットだけで待ち受ける。LLM に届くネットワークで動く（relayBackRequest）
+//   - 後ろ（moatly-llmup-<hash>）: 宛先・model・キー（と llm.ca_file の CA）を持ち、ソケットだけで待ち受ける。LLM に届くネットワークで動く（relayBackRequest）
 //   - 前（moatly-llm-<hash>）: 内側のネットワークで :11434 を受け、ソケットへ流すだけ。キー・宛先・外への経路を持たない
-func (e Ensurer) prepareSet(set string, r config.Resolved, relay Relay, hashes map[string]string, keyMount sandbox.Mount, rootless bool, mcps []mcpService) error {
+func (e Ensurer) prepareSet(set string, r config.Resolved, relay Relay, hashes map[string]string, backMounts []sandbox.Mount, rootless bool, mcps []mcpService) error {
 	internalNet := InternalNetwork(set)
 	relayName := RelayContainer(relay.Hash())
 	subnet, err := e.Networks(internalNet)
@@ -314,7 +330,7 @@ func (e Ensurer) prepareSet(set string, r config.Resolved, relay Relay, hashes m
 		return err
 	}
 	back := relayBackRequest(relay, rootless)
-	back.Mounts = []sandbox.Mount{keyMount}
+	back.Mounts = backMounts
 	// キーはフォルダごとマウントするので、置き直しても（rename）作り直さずに新しいキーが見える（中継は要求のたびに読む）
 	if _, err := e.Service(back, hashes["llm"]); err != nil {
 		return err

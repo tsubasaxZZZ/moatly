@@ -52,6 +52,15 @@ test-agent: ## Integration test: the agent's container (tools, permissions, imag
 test-workdir: ## Integration test: work folder, history, agent config, API key
 	$(INTEGRATION) -run '^TestIntegration$$/^workdir$$'
 
+test-mcp: ## Integration test: outside MCP servers through the relay (no auth, fixed token)
+	$(INTEGRATION) -run '^TestIntegration$$/^mcp$$'
+
+test-oauth: ## Integration test: MCP OAuth sign-in and token renewal
+	$(INTEGRATION) -run '^TestIntegration$$/^oauth$$'
+
+test-tls: ## Integration test: LLM with a private CA or a self-signed certificate
+	$(INTEGRATION) -run '^TestIntegration$$/^tls$$'
+
 all: check integration ## Run everything: vet, unit tests and integration tests
 
 clean: ## Remove bin/

@@ -7,7 +7,7 @@ import (
 
 // ApplyEnv は環境変数で設定を上書きする。
 // 上書きできるのは、柵を広げない値（LLM の宛先・モデル・コンテキスト長、ランタイム、エージェント）だけ。
-// profiles・workdir・remote_approved は環境変数では変えられない（ユーザーの設定ファイルと引数でだけ変える）。
+// profiles・workdir・remote_approved・llm.insecure_skip_verify・llm.ca_file は環境変数では変えられない（ユーザーの設定ファイルと引数でだけ変える）。
 // 外の LLM の宛先を環境変数で指しても、設定ファイルの remote_approved と一致しなければ使えない。
 func ApplyEnv(cfg Config, getenv func(string) string) (Config, error) {
 	for _, s := range []struct {

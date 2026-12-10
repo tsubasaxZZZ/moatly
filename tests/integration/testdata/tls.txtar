@@ -1,0 +1,155 @@
+# LLM の証明書の設定（llm.ca_file・llm.insecure_skip_verify）のテスト。
+# 偽物の LLM（echo-llm -tls）を、起動のときに作った自己署名の CA の証明書で https（11989）で動かし、moatly --shell -c で柵の中から確かめる。
+# 項目の印: 1 つずつの項目は「# item: <名前>」の行（条件の付く項目は「# item [条件]: <名前>」）、束の項目は「batch add <名前>」の行。
+# echo-llm は、届いた名前ごとに別の CA の証明書を出す（tests/echo-llm/tls.go）:
+#   localhost（ホストの moatly・moatly doctor から見た名前）   host-ca.pem の CA
+#   コンテナからホストを指す名前（後ろの中継から見た名前）       relay-ca.pem の CA
+#   ca.pem は両方の CA（ふつうの「会社の CA」に当たる）
+# host-ca.pem だけを信頼すると、ホストの確かめは通り、中継だけが断る（「ホストは信頼しているのに中継は 502」の場面）。
+# CA は設定のフォルダの tls/ に置き、llm.ca_file には相対パス（設定ファイルのフォルダから）で書く。
+
+mkdir config/tls
+exec echo-llm -addr 127.0.0.1:11989 -tls $WORK/config/tls &llm&
+until 10 curl -sk https://127.0.0.1:11989/api/version
+env MOATLY_LLM_MODEL=echo-model:1b
+# 中継の名前（ハッシュ）を、moatly と同じ式で出す
+relayenv PLAIN 11989
+relayenv CA 11989 ca $WORK/config/tls/ca.pem
+relayenv HOSTCA 11989 ca $WORK/config/tls/host-ca.pem
+relayenv INSECURE 11989 insecure
+cd work
+
+# == 設定なし
+cp $WORK/src/plain.yaml $WORK/config/config.yaml
+# item: 証明書の設定が無ければ、自己署名の LLM では起動しない（起動の前の確かめが証明書を断る）
+! exec moatly --shell -c true
+stderr 'x509|certificate'
+! cexists moatly-llm-$PLAIN moatly-llmup-$PLAIN
+# Go は Linux でだけ SSL_CERT_FILE を読む（macOS はキーチェーン）。ホストだけがその CA を信頼している場面を作る
+[linux] env SSL_CERT_FILE=$WORK/config/tls/host-ca.pem
+# item [linux]: 設定が無ければ、ホストが LLM の CA を信頼していても、中継は自己署名の LLM を断る（エージェントには 502）
+[linux] exec moatly --shell -c 'sh /work/code.sh'
+[linux] stdout '^502$'
+[linux] env SSL_CERT_FILE=
+
+# == llm.ca_file
+cp $WORK/src/ca.yaml $WORK/config/config.yaml
+# item: moatly config に llm.ca_file が出る
+exec moatly config
+stdout '^llm\.ca_file +.*tls/ca\.pem'
+# item: moatly doctor の llm の行に、CA を足していることが出る（警告ではない）
+exec moatly doctor
+stdout 'llm .*also trusting the CA certificates in .*tls/ca\.pem'
+! stdout 'not verified'
+# item: llm.ca_file にその CA を書けば、エージェントから LLM に届く（警告は出ない）
+exec moatly --shell -c 'sh /work/code.sh'
+stdout '^200$'
+! stderr WARNING
+# エージェントが終わると中継は片付くので、1 つ裏で動かしたまま確かめる（Ctrl-C で止めるので終了コードは 0 以外）
+! exec moatly --shell -c 'sleep 120' &bg&
+waitrunning $CA_NET
+capture AGENT_C rt ps --filter name=moatly-agent- --filter network=$CA_NET --format '{{.Names}}'
+# item: （ホスト側）llm.ca_file のときの中継の名前は、CA の中身のハッシュを足したもの
+cexists moatly-llm-$CA moatly-llmup-$CA
+! cexists moatly-llm-$PLAIN moatly-llm-$INSECURE
+# item: （ホスト側）CA のフォルダは、後ろの中継にだけ読み取り専用でマウントされる
+rt inspect -f '{{range .Mounts}}{{.Destination}}={{.RW}} {{end}}{{range .Config.Env}}{{.}} {{end}}' moatly-llmup-$CA
+stdout '/run/moatly-ca=false'
+stdout 'LLM_CA_FILE=/run/moatly-ca/ca.pem'
+# item: （ホスト側）前の中継には CA が無い
+rt inspect -f '{{range .Mounts}}{{.Source}} {{.Destination}} {{end}}{{range .Config.Env}}{{.}} {{end}}' moatly-llm-$CA
+! stdout 'moatly-ca|llm-ca|LLM_CA_FILE'
+# item: （ホスト側）エージェントのコンテナには、CA のファイルも、その場所も渡らない
+rt inspect -f '{{range .Mounts}}{{.Source}} {{.Destination}} {{end}}{{range .Config.Env}}{{.}} {{end}}' $AGENT_C
+stdout /work
+! stdout 'moatly-ca|llm-ca|LLM_CA_FILE|ca\.pem|config/tls'
+kill -INT bg
+wait bg
+# 起動に失敗しても ng になって通ってしまわないよう、柵の中で「無い」ことを確かめて ok を期待する
+batch add 'エージェントのコンテナの中に CA のフォルダが無い' ok '! test -e /run/moatly-ca'
+batch add 'エージェントの環境変数に CA の場所が無い' ok '! env | grep -q -e LLM_CA_FILE -e moatly-ca'
+batch run
+
+# == llm.ca_file に別の CA（中継が見る証明書を署名していない CA）
+cp $WORK/src/hostca.yaml $WORK/config/config.yaml
+# item: llm.ca_file が別の CA なら、中継は LLM を断る（エージェントには 502）
+exec moatly --shell -c 'sh /work/code.sh'
+stdout '^502$'
+
+# == llm.insecure_skip_verify
+cp $WORK/src/insecure.yaml $WORK/config/config.yaml
+# item: llm.insecure_skip_verify: true なら LLM に届き、起動の標準エラーに警告が出る
+exec moatly --shell -c 'sh /work/code.sh'
+stdout '^200$'
+stderr 'WARNING: not verifying the TLS certificate of https://localhost:11989/v1 \(llm\.insecure_skip_verify\)'
+stderr 'spoofed DNS answer'
+! exec moatly --shell -c 'sleep 120' &bg2&
+waitrunning $INSECURE_NET
+# item: （ホスト側）llm.insecure_skip_verify のときの中継の名前は、設定なし・llm.ca_file のときと違う
+cexists moatly-llm-$INSECURE moatly-llmup-$INSECURE
+! cexists moatly-llm-$PLAIN moatly-llm-$CA
+exec sh -c 'test "$PLAIN" != "$CA" && test "$PLAIN" != "$INSECURE" && test "$CA" != "$INSECURE" && test "$CA" != "$HOSTCA"'
+# item: （ホスト側）確かめない中継には CA のマウントが無い
+rt inspect -f '{{range .Mounts}}{{.Destination}} {{end}}{{range .Config.Env}}{{.}} {{end}}' moatly-llmup-$INSECURE
+stdout 'LLM_INSECURE_SKIP_VERIFY=1'
+! stdout 'moatly-ca'
+kill -INT bg2
+wait bg2
+
+# == 止まるとき
+cp $WORK/src/missing.yaml $WORK/config/config.yaml
+# item: llm.ca_file のファイルが無ければ起動しない
+! exec moatly --shell -c true
+stderr 'llm\.ca_file'
+stderr 'does not exist'
+# item: moatly doctor も、llm.ca_file のファイルが無ければ問題にする
+! exec moatly doctor
+stdout 'llm\.ca_file'
+cp $WORK/src/both.yaml $WORK/config/config.yaml
+# item: llm.ca_file と llm.insecure_skip_verify: true を両方書いたら起動しない
+! exec moatly --shell -c true
+stderr 'cannot be set together'
+symlink $WORK/config/tls/link.pem -> $WORK/config/tls/ca.pem
+cp $WORK/src/link.yaml $WORK/config/config.yaml
+# item: llm.ca_file がシンボリックリンクなら起動しない
+! exec moatly --shell -c true
+stderr 'must be a regular file'
+
+# == 片付け
+# item: （ホスト側）エージェントが終わったら、中継が片付いている
+! cexists moatly-llm-$CA moatly-llmup-$CA moatly-llm-$HOSTCA moatly-llmup-$HOSTCA moatly-llm-$INSECURE moatly-llmup-$INSECURE
+
+kill -KILL llm
+
+-- config/config.yaml --
+-- src/plain.yaml --
+llm:
+  url: https://localhost:11989/v1
+-- src/ca.yaml --
+llm:
+  url: https://localhost:11989/v1
+  ca_file: tls/ca.pem
+-- src/hostca.yaml --
+llm:
+  url: https://localhost:11989/v1
+  ca_file: tls/host-ca.pem
+-- src/insecure.yaml --
+llm:
+  url: https://localhost:11989/v1
+  insecure_skip_verify: true
+-- src/missing.yaml --
+llm:
+  url: https://localhost:11989/v1
+  ca_file: tls/missing.pem
+-- src/both.yaml --
+llm:
+  url: https://localhost:11989/v1
+  ca_file: tls/ca.pem
+  insecure_skip_verify: true
+-- src/link.yaml --
+llm:
+  url: https://localhost:11989/v1
+  ca_file: tls/link.pem
+-- work/code.sh --
+# 柵の中から LLM の中継に本文のある要求を送り、状態の番号だけを出す（200 なら LLM に届いた。502 なら中継が上流を断った）。
+curl -s -o /dev/null -w '%{http_code}\n' --max-time 15 -X POST -d '{}' http://moatly-llm:11434/api/chat

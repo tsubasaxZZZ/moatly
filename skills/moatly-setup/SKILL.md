@@ -13,7 +13,7 @@ The full guide is `docs/setup-for-agents.md` in the moatly repository: [`../../d
 moatly keeps data and secrets away from AI agents. You follow the same idea.
 
 1. **Never handle API keys or tokens.** Do not ask for a key, and do not read, write, copy or print one. If the LLM needs a key, ask the person to run `moatly login llm` in their own terminal. It refuses input that does not come from a terminal, so do not run it or pipe into it.
-2. **Never approve an LLM outside this machine.** Do not write `llm.remote_approved` (or an `llm.url` on another machine). The person writes it.
+2. **Never approve an LLM outside this machine.** Do not write `llm.remote_approved` (or an `llm.url` on another machine), `llm.ca_file` (which CA to trust is the person's decision) or `llm.insecure_skip_verify`. The person writes them.
 3. **Ask the person first** before you: use `sudo`; install anything; create the Podman VM; start a large download (such as `ollama pull`); create or change files in `~/.config/moatly/`; enable a profile; change shell startup files or `PATH` for good. Say what the command does, what it changes, and how long or big it is, then wait.
 4. **Do not open or read the person's data folders.** Test moatly only in a new, empty temporary folder.
 5. **Do not run a fix that `moatly doctor` marks `needs_human: true`.** Show it to the person.

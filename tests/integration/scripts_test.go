@@ -16,6 +16,9 @@ package integration
 //	waitrunning <ネットワーク>                            そのネットワークにつながるエージェントが動き出すまで待つ（最大 120 秒）
 //	signin <MCP の URL>                                  人がブラウザでサインインしたのと同じこと（moatly の mcpauth を、
 //	                                                    リダイレクトをたどる偽のブラウザで動かす。置き場所は moatly mcp login と同じ）
+//	relayenv <変数> <ポート> [insecure | ca <CA のファイル>]  このマシンの https の LLM（Ollama の形。https://localhost:<ポート>/v1、
+//	                                                    model は echo-model:1b）の中継のハッシュを <変数> に、その内側のネットワークの
+//	                                                    名前を <変数>_NET に入れる（moatly と同じ式。tls.txtar）
 //
 // 条件: [docker]（ランタイムが Docker）
 //
@@ -23,6 +26,8 @@ package integration
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"net/http"
 	"os"
@@ -203,6 +208,30 @@ var scriptCmds = map[string]func(ts *testscript.TestScript, neg bool, args []str
 		data := filepath.Join(ts.Getenv("XDG_DATA_HOME"), "moatly")
 		si := mcpauth.SignIn{HTTP: &http.Client{Timeout: 15 * time.Second}, OpenBrowser: browser, Out: ts.Stdout(), Now: time.Now, Timeout: 30 * time.Second}
 		ts.Check(si.Run(context.Background(), args[0], launch.MCPOAuthStore(data, args[0])))
+	},
+	"relayenv": func(ts *testscript.TestScript, neg bool, args []string) {
+		usage := func() { ts.Fatalf("usage: relayenv <var> <port> [insecure | ca <file>]") }
+		if neg || len(args) < 2 {
+			usage()
+		}
+		// launch.Relay.Hash と同じ式: mode・上流・Host ヘッダー・prefix・model の行に、確かめない中継なら行 insecure を、
+		// CA を足す中継なら行 ca:<CA の中身の SHA-256> を足す
+		lines := fmt.Sprintf("ollama\nhttps://%s:%s\nlocalhost:%s\n/v1\necho-model:1b", rt.host, args[1], args[1])
+		switch {
+		case len(args) == 2:
+		case len(args) == 3 && args[2] == "insecure":
+			lines += "\ninsecure"
+		case len(args) == 4 && args[2] == "ca":
+			data, err := os.ReadFile(args[3])
+			ts.Check(err)
+			sum := sha256.Sum256(data)
+			lines += "\nca:" + hex.EncodeToString(sum[:])
+		default:
+			usage()
+		}
+		h := sha12(lines)
+		ts.Setenv(args[0], h)
+		ts.Setenv(args[0]+"_NET", "moatly-internal-"+setHash("", h))
 	},
 	"waitrunning": func(ts *testscript.TestScript, neg bool, args []string) {
 		if neg || len(args) != 1 {

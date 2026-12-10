@@ -25,10 +25,12 @@ type written struct {
 	Agent    *string   `yaml:"agent"`
 	Profiles *[]string `yaml:"profiles"`
 	LLM      struct {
-		URL            *string `yaml:"url"`
-		Model          *string `yaml:"model"`
-		Context        *int    `yaml:"context"`
-		RemoteApproved *string `yaml:"remote_approved"`
+		URL                *string `yaml:"url"`
+		Model              *string `yaml:"model"`
+		Context            *int    `yaml:"context"`
+		RemoteApproved     *string `yaml:"remote_approved"`
+		InsecureSkipVerify *bool   `yaml:"insecure_skip_verify"`
+		CAFile             *string `yaml:"ca_file"`
 	} `yaml:"llm"`
 	MCP map[string]MCPServer `yaml:"mcp"` // MCP は値の一覧に出さない（moatly config が別に出す）
 }
@@ -72,5 +74,7 @@ func Effective(path string, getenv func(string) string) ([]Value, error) {
 		{"workdir", cfg.Workdir, from(w.Workdir != nil, "")},
 		{"profiles", strings.Join(cfg.Profiles, ", "), from(w.Profiles != nil, "")},
 		{"remote_approved", cfg.LLM.RemoteApproved, from(w.LLM.RemoteApproved != nil, "")},
+		{"llm.ca_file", cfg.LLM.CAFile, from(w.LLM.CAFile != nil, "")},
+		{"llm.insecure_skip_verify", strconv.FormatBool(cfg.LLM.InsecureSkipVerify), from(w.LLM.InsecureSkipVerify != nil, "")},
 	}, nil
 }

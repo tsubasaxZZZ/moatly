@@ -245,20 +245,23 @@ Profiles       ~/.config/moatly/profiles/    (available: docs)
 Agents         ~/.config/moatly/agents/      (built in: goose)
 Data           ~/.local/share/moatly
 
-llm.url          http://localhost:11434/v1   default
-llm.model        qwen3-coder:30b             MOATLY_LLM_MODEL
-llm.context      32768                       default
-llm.key          not set                     ~/.local/share/moatly/llm/key
-runtime          auto (podman)               default
-agent            goose                       default
-workdir          ro                          default
-profiles         (none)                      default
-remote_approved  (none)                      default
+llm.url                   http://localhost:11434/v1   default
+llm.model                 qwen3-coder:30b             MOATLY_LLM_MODEL
+llm.context               32768                       default
+llm.key                   not set                     ~/.local/share/moatly/llm/key
+runtime                   auto (podman)               default
+agent                     goose                       default
+workdir                   ro                          default
+profiles                  (none)                      default
+remote_approved           (none)                      default
+llm.ca_file               (none)                      default
+llm.insecure_skip_verify  false                       default
 
 MCP servers: none (add one with moatly mcp add <name> <url>)
 
 To change a value, edit the settings file. Fields that widen the
-sandbox (profiles, workdir, remote_approved) can be set only there.
+sandbox or change whom it trusts (profiles, workdir, remote_approved,
+llm.ca_file, llm.insecure_skip_verify) can be set only there.
 ```
 
 `llm.key` shows only whether the key is saved (and its mode if others can read it), never the key. The MCP servers used in every run are listed with whether a token is saved. `moatly config --json` prints `{"files": {...}, "values": [{"name", "value", "source"}], "mcp": [{"name", "url", "source", "token"}]}`.
@@ -277,6 +280,8 @@ llm:
   model: qwen3-coder:30b
   context: 32768                   # context length in tokens
   remote_approved: ""              # see "LLM outside this machine" below
+  ca_file: ""                      # see "Certificates the relay does not trust" below
+  insecure_skip_verify: false      # see the same section; a last resort
 ```
 
 Unknown fields are an error.
@@ -367,7 +372,7 @@ moatly -p docs
 | `XDG_CONFIG_HOME` | `~/.config` (if it is an absolute path) |
 | `XDG_DATA_HOME` | `~/.local/share` (if it is an absolute path) |
 
-**Fields that widen the sandbox (`profiles`, `workdir`, `llm.remote_approved`) can be changed only in the settings file**, not with environment variables.
+**Fields that widen the sandbox or change whom it trusts (`profiles`, `workdir`, `llm.remote_approved`, `llm.ca_file`, `llm.insecure_skip_verify`) can be changed only in the settings file**, not with environment variables.
 
 ### LLM outside this machine
 
@@ -375,6 +380,43 @@ If `llm.url` is not `localhost`, `127.0.0.1` or `::1`, your data is sent to that
 moatly refuses to start unless `llm.remote_approved` in `config.yaml` is exactly the same URL as `llm.url`. A person has to write it there.
 
 moatly asks the URL for `/api/version` for 3 seconds. If it answers with a version, moatly treats it as Ollama; if it answers otherwise, as an OpenAI-compatible API. If it cannot reach the URL, moatly does not start.
+
+#### Certificates the relay does not trust
+
+The LLM relay checks the certificate of an `https` LLM against the CA list in its own image, not your Mac's keychain. A server whose certificate comes from a company's own CA, or a self-signed one, fails with `502 Bad Gateway` in the agent and `x509: certificate signed by unknown authority` in the relay's log (`podman logs moatly-llmup-<hash>`), even when `moatly doctor` passes.
+
+There are two ways to use such a server. Use the first one whenever you can.
+
+**1. Add the CA: `llm.ca_file`.** If the certificate comes from a CA that you have as a file (a company CA, for example), tell moatly to trust that CA too. The certificate check stays on.
+
+```yaml
+llm:
+  url: https://llm.internal.example.com/v1
+  remote_approved: https://llm.internal.example.com/v1
+  ca_file: corp-ca.pem   # only for https; only in this file
+```
+
+- The file holds one or more CA certificates in PEM form (`-----BEGIN CERTIFICATE-----`). moatly trusts them in addition to the usual CA list, for the LLM only.
+- Write an absolute path, or a path relative to the folder of `config.yaml` (above: `~/.config/moatly/corp-ca.pem`). `~` is not expanded. The file must be a regular file, not a symbolic link. Keep it outside the folders where you run agents, so that an agent cannot replace it.
+- The relay, the check at start and `moatly doctor` all use the same CA. `moatly doctor` shows it on the `llm` line, and `moatly config` shows the path.
+- moatly reads the file at each start and hands a copy to the relay only; the agent's container does not get it. After you change the file, the next start uses the new content.
+- If the file is missing or has no certificate, moatly does not start and `moatly doctor` reports it.
+- Which CA to trust decides who can receive your data, so a person writes this line. An AI agent must not write it.
+
+**2. Last resort: turn the check off with `llm.insecure_skip_verify`.** Use it only when you cannot get a CA file, for example for a self-signed server.
+
+```yaml
+llm:
+  url: https://llm.internal.example.com/v1
+  remote_approved: https://llm.internal.example.com/v1
+  insecure_skip_verify: true   # only for https; only in this file
+```
+
+- **What you lose:** moatly no longer checks that the server is the one you approved. Whoever can get onto the path to that server (with a spoofed DNS answer, or a machine in the middle) receives what the agent sends and your API key.
+- moatly prints a warning on every start, `moatly doctor` shows it on the `llm` line, and the relay logs it. An AI agent must not write this line.
+- You cannot write it together with `ca_file`; moatly refuses a settings file that has both.
+
+Both settings apply to the LLM only, not to MCP servers.
 
 #### Example: the Claude API (Anthropic)
 
@@ -544,11 +586,14 @@ make help     # list all targets
 The integration tests run the real sandbox with Podman, or with Docker when `MOATLY_RUNTIME=docker` is set. They use a temporary settings file (`MOATLY_CONFIG`) and data folder (`XDG_DATA_HOME`), so your own settings are not touched. The tests are in `tests/integration/`: Go tests, and [testscript](https://pkg.go.dev/github.com/rogpeppe/go-internal/testscript) files in `tests/integration/testdata/`. They build moatly themselves. The network test expects Ollama on `127.0.0.1:11434`; on a machine without Ollama, see the stand-in in `tests/fake-ollama.conf`.
 
 ```sh
-make integration   # all three below
+make integration   # all of the ones below
 make integration-docker  # the same with Docker (MOATLY_RUNTIME=docker)
 make test-net      # net_test.go: what the agent can and cannot reach
 make test-agent    # testdata/agent.txtar: the agent's container: tools, permissions, read-only image
 make test-workdir  # testdata/workdir.txtar: work folder, conversation history, agent config, API key
+make test-mcp      # testdata/mcp.txtar: outside MCP servers through the relay
+make test-oauth    # testdata/oauth.txtar: MCP OAuth sign-in and token renewal
+make test-tls      # testdata/tls.txtar: an LLM with a private CA or a self-signed certificate
 ```
 
 They run with `go test -v`: each check is a subtest, a `# item:` line or a `batch add` line, and `go test` fails if any check fails. A known risk that is accepted is logged as `KNOWN`.

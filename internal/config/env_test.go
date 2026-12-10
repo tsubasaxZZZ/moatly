@@ -4,7 +4,7 @@ package config
 //   [x] MOATLY_LLM_URL・MOATLY_LLM_MODEL・MOATLY_LLM_CONTEXT・MOATLY_RUNTIME・MOATLY_AGENT で上書きできる
 //   [-] 空の環境変数は上書きしない（実装が最初から満たすので、テストは書かない）
 //   [x] 値が正しくなければエラー（MOATLY_RUNTIME=lxc、MOATLY_LLM_CONTEXT=abc）
-//   [-] 柵を広げる値（profiles・workdir・remote_approved）は環境変数では変わらない
+//   [-] 柵を広げる値（profiles・workdir・remote_approved・llm.insecure_skip_verify）は環境変数では変わらない
 //       （ApplyEnv がそもそも読まないので最初から通る。テストは書かず、ApplyEnv のコメントに残す）
 
 import (

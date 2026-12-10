@@ -12,6 +12,13 @@ package config
 //   [x] 設定ファイルの知らないフィールドはエラー
 //   [x] workdir・runtime の値が知らないものならエラー
 //   [x] runtime が apple などのときは、未対応で podman か docker を使うよう伝える
+//   [x] llm.insecure_skip_verify: true が読める（書かなければ false。証明書を確かめない、は人が選ぶ）
+//   [x] llm.insecure_skip_verify は https の llm.url にだけ書ける（http には確かめる証明書がない。書き間違いに気づかせる）
+//   [x] llm.ca_file（LLM の証明書を確かめるのに足す CA の PEM のファイル）が読める。絶対パスはそのまま。書かなければ空
+//   [x] llm.ca_file の相対パスは、設定ファイルのフォルダからの相対（プロファイルの containerfile と同じ考え）
+//   [x] llm.ca_file の ~ で始まるパスは断る（~ は展開しない。黙って <設定のフォルダ>/~/… を探さない）
+//   [x] llm.ca_file は https の llm.url にだけ書ける
+//   [x] llm.ca_file と llm.insecure_skip_verify: true を両方書いたら誤り（確かめない設定が黙って勝たない）
 //   [-] llm.context が 0 以下ならエラー（env_test で入れた validate を Load も使うので最初から通る。テストは書かない）
 
 import (
@@ -156,5 +163,89 @@ func TestLoad_runtimeがappleなら未対応と次にやることを伝える(t 
 	want := `unsupported runtime "apple": use podman or docker (Apple container is not supported yet)`
 	if err == nil || !strings.Contains(err.Error(), want) {
 		t.Errorf("Load() error = %v, want %q", err, want)
+	}
+}
+
+func TestLoad_insecure_skip_verifyが読めて書かなければfalse(t *testing.T) {
+	if Default().LLM.InsecureSkipVerify {
+		t.Error("初期値で証明書を確かめない")
+	}
+	path := filepath.Join(t.TempDir(), "config.yaml")
+	writeFile(t, path, "llm:\n  url: https://llm.example.com/v1\n  insecure_skip_verify: true\n")
+	cfg, err := Load(path)
+	if err != nil {
+		t.Fatalf("Load() error = %v", err)
+	}
+	if !cfg.LLM.InsecureSkipVerify {
+		t.Error("insecure_skip_verify: true が読めない")
+	}
+}
+
+func TestLoad_insecure_skip_verifyはhttpsのURLにだけ書ける(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.yaml")
+	writeFile(t, path, "llm:\n  url: http://localhost:11434/v1\n  insecure_skip_verify: true\n")
+	_, err := Load(path)
+	if err == nil || !strings.Contains(err.Error(), "insecure_skip_verify") {
+		t.Fatalf("Load() error = %v, want error naming insecure_skip_verify", err)
+	}
+}
+
+func TestLoad_ca_fileが読めて絶対パスはそのままで書かなければ空(t *testing.T) {
+	if Default().LLM.CAFile != "" {
+		t.Error("初期値の llm.ca_file が空でない")
+	}
+	path := filepath.Join(t.TempDir(), "config.yaml")
+	writeFile(t, path, "llm:\n  url: https://llm.example.com/v1\n  ca_file: /etc/corp/ca.pem\n")
+	cfg, err := Load(path)
+	if err != nil {
+		t.Fatalf("Load() error = %v", err)
+	}
+	if cfg.LLM.CAFile != "/etc/corp/ca.pem" {
+		t.Errorf("LLM.CAFile = %q, want /etc/corp/ca.pem", cfg.LLM.CAFile)
+	}
+}
+
+func TestLoad_ca_fileの相対パスは設定ファイルのフォルダからの相対(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "config.yaml")
+	writeFile(t, path, "llm:\n  url: https://llm.example.com/v1\n  ca_file: certs/corp-ca.pem\n")
+	cfg, err := Load(path)
+	if err != nil {
+		t.Fatalf("Load() error = %v", err)
+	}
+	if want := filepath.Join(dir, "certs", "corp-ca.pem"); cfg.LLM.CAFile != want {
+		t.Errorf("LLM.CAFile = %q, want %q", cfg.LLM.CAFile, want)
+	}
+}
+
+func TestLoad_ca_fileのチルダで始まるパスは断る(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.yaml")
+	writeFile(t, path, "llm:\n  url: https://llm.example.com/v1\n  ca_file: ~/certs/corp-ca.pem\n")
+	_, err := Load(path)
+	if err == nil || !strings.Contains(err.Error(), "llm.ca_file") || !strings.Contains(err.Error(), "~") {
+		t.Fatalf("Load() error = %v, want error naming llm.ca_file and ~", err)
+	}
+}
+
+func TestLoad_ca_fileはhttpsのURLにだけ書ける(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.yaml")
+	writeFile(t, path, "llm:\n  url: http://localhost:11434/v1\n  ca_file: /etc/corp/ca.pem\n")
+	_, err := Load(path)
+	if err == nil || !strings.Contains(err.Error(), "llm.ca_file") || !strings.Contains(err.Error(), "https") {
+		t.Fatalf("Load() error = %v, want error naming llm.ca_file and https", err)
+	}
+}
+
+func TestLoad_ca_fileとinsecure_skip_verifyを両方書いたら誤り(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.yaml")
+	writeFile(t, path, "llm:\n  url: https://llm.example.com/v1\n  ca_file: /etc/corp/ca.pem\n  insecure_skip_verify: true\n")
+	_, err := Load(path)
+	if err == nil || !strings.Contains(err.Error(), "llm.ca_file") || !strings.Contains(err.Error(), "llm.insecure_skip_verify") {
+		t.Fatalf("Load() error = %v, want error naming both fields", err)
+	}
+	// false と書いてあるだけなら誤りではない
+	writeFile(t, path, "llm:\n  url: https://llm.example.com/v1\n  ca_file: /etc/corp/ca.pem\n  insecure_skip_verify: false\n")
+	if _, err := Load(path); err != nil {
+		t.Errorf("insecure_skip_verify: false と ca_file: Load() error = %v", err)
 	}
 }

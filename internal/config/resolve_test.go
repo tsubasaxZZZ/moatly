@@ -10,6 +10,8 @@ package config
 //   [x] 知らないプロファイルのエラーに、プロファイルを置く場所（実際のフォルダの <name>.yaml）を書く
 //   [x] 有効なプロファイルの egress を集める（重複は1つに）
 //   [x] 外の LLM は remote_approved が一致しないと使えない
+//   [x] llm.insecure_skip_verify は LLMEndpoint に引き継ぐ（起動・中継・doctor が同じ値を見る）
+//   [x] llm.ca_file（絶対パス）は LLMEndpoint に引き継ぐ
 //   [x] egress は小文字に揃えてから重ねる（大文字と小文字の違いで同じ宛先が 2 つにならない）
 
 import (
@@ -218,5 +220,33 @@ func TestResolve_知らないプロファイルのエラーにプロファイル
 	want := `unknown profile "nope" (available: none). Put profiles in ` + filepath.Join(dir, "<name>.yaml")
 	if err == nil || err.Error() != want {
 		t.Errorf("Resolve() error = %v, want %q", err, want)
+	}
+}
+
+func TestResolve_insecure_skip_verifyはLLMEndpointに引き継ぐ(t *testing.T) {
+	cfg := Default()
+	cfg.LLM.URL = "https://llm.example.com/v1"
+	cfg.LLM.RemoteApproved = cfg.LLM.URL
+	cfg.LLM.InsecureSkipVerify = true
+	got, err := Resolve(cfg, Flags{}, nil)
+	if err != nil {
+		t.Fatalf("Resolve() error = %v", err)
+	}
+	if !got.LLM.InsecureSkipVerify {
+		t.Error("LLM.InsecureSkipVerify = false, want true")
+	}
+}
+
+func TestResolve_ca_fileはLLMEndpointに引き継ぐ(t *testing.T) {
+	cfg := Default()
+	cfg.LLM.URL = "https://llm.example.com/v1"
+	cfg.LLM.RemoteApproved = cfg.LLM.URL
+	cfg.LLM.CAFile = "/etc/corp/ca.pem"
+	got, err := Resolve(cfg, Flags{}, nil)
+	if err != nil {
+		t.Fatalf("Resolve() error = %v", err)
+	}
+	if got.LLM.CAFile != "/etc/corp/ca.pem" {
+		t.Errorf("LLM.CAFile = %q, want /etc/corp/ca.pem", got.LLM.CAFile)
 	}
 }

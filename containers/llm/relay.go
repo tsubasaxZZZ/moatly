@@ -6,6 +6,8 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -23,13 +25,17 @@ import (
 
 // Config は中継の設定（moatly が環境変数で渡す）。
 type Config struct {
-	Mode       string    // ollama | openai
-	Upstream   string    // scheme://host:port
-	HostHeader string    // 上流に送る Host ヘッダー
-	Prefix     string    // OpenAI 互換の API のパス（例 /v1）
-	Model      string    // 上流に送る model
-	KeyFile    string    // API キーのファイル（無ければキーを付けない）
-	Log        io.Writer // 要求ごとの記録（メソッド・パス・状態の番号・拒んだ理由だけ。本文とキーは書かない）。nil なら標準エラー
+	Mode       string // ollama | openai
+	Upstream   string // scheme://host:port
+	HostHeader string // 上流に送る Host ヘッダー
+	Prefix     string // OpenAI 互換の API のパス（例 /v1）
+	Model      string // 上流に送る model
+	KeyFile    string // API キーのファイル（無ければキーを付けない）
+	// InsecureSkipVerify は、https の上流の証明書を確かめない（llm.insecure_skip_verify。人が設定ファイルに書く）
+	InsecureSkipVerify bool
+	// CAFile は、https の上流の証明書を確かめるのに、イメージの CA の一覧に加えて使う CA の PEM のファイル（llm.ca_file。無ければ空）
+	CAFile string
+	Log    io.Writer // 要求ごとの記録（メソッド・パス・状態の番号・拒んだ理由だけ。本文とキーは書かない）。nil なら標準エラー
 }
 
 // route は、通す要求 1 つ（エージェントから見たパス → 上流のパス）。
@@ -67,12 +73,45 @@ func NewHandler(cfg Config) (http.Handler, error) {
 		r.routes["/api/chat"] = route{http.MethodPost, "/api/chat", true}
 	}
 	r.proxy = &httputil.ReverseProxy{Rewrite: r.rewrite}
+	tlsConfig, err := upstreamTLS(cfg)
+	if err != nil {
+		return nil, err
+	}
+	if tlsConfig != nil {
+		t := http.DefaultTransport.(*http.Transport).Clone()
+		t.TLSClientConfig = tlsConfig
+		r.proxy.Transport = t
+	}
 	out := cfg.Log
 	if out == nil {
 		out = os.Stderr
 	}
 	r.log = log.New(out, "moatly-llm: ", log.LstdFlags)
 	return r, nil
+}
+
+// upstreamTLS は、https の上流の証明書の確かめ方（docs/adr/0032）。どちらの設定も無ければ nil（イメージの CA の一覧で確かめる）。
+//   - InsecureSkipVerify: 確かめない。人が設定ファイルで選んだときだけ。承認した URL の相手が本物かを確かめない
+//   - CAFile: イメージの CA の一覧に、このファイルの CA を足して確かめる
+func upstreamTLS(cfg Config) (*tls.Config, error) {
+	if cfg.InsecureSkipVerify {
+		return &tls.Config{InsecureSkipVerify: true}, nil //nolint:gosec // 利用者が選んだ設定
+	}
+	if cfg.CAFile == "" {
+		return nil, nil
+	}
+	pem, err := os.ReadFile(cfg.CAFile)
+	if err != nil {
+		return nil, err
+	}
+	pool, err := x509.SystemCertPool()
+	if err != nil {
+		return nil, err
+	}
+	if !pool.AppendCertsFromPEM(pem) {
+		return nil, fmt.Errorf("no certificate in the CA file %s (llm.ca_file)", cfg.CAFile)
+	}
+	return &tls.Config{RootCAs: pool}, nil
 }
 
 // statusWriter は、応答の状態の番号を覚える（記録のため）。Unwrap で元の書き手を返すので、ストリーミングの Flush は効く。

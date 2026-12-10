@@ -245,20 +245,23 @@ Profiles       ~/.config/moatly/profiles/    (available: docs)
 Agents         ~/.config/moatly/agents/      (built in: goose)
 Data           ~/.local/share/moatly
 
-llm.url          http://localhost:11434/v1   default
-llm.model        qwen3-coder:30b             MOATLY_LLM_MODEL
-llm.context      32768                       default
-llm.key          not set                     ~/.local/share/moatly/llm/key
-runtime          auto (podman)               default
-agent            goose                       default
-workdir          ro                          default
-profiles         (none)                      default
-remote_approved  (none)                      default
+llm.url                   http://localhost:11434/v1   default
+llm.model                 qwen3-coder:30b             MOATLY_LLM_MODEL
+llm.context               32768                       default
+llm.key                   not set                     ~/.local/share/moatly/llm/key
+runtime                   auto (podman)               default
+agent                     goose                       default
+workdir                   ro                          default
+profiles                  (none)                      default
+remote_approved           (none)                      default
+llm.ca_file               (none)                      default
+llm.insecure_skip_verify  false                       default
 
 MCP servers: none (add one with moatly mcp add <name> <url>)
 
 To change a value, edit the settings file. Fields that widen the
-sandbox (profiles, workdir, remote_approved) can be set only there.
+sandbox or change whom it trusts (profiles, workdir, remote_approved,
+llm.ca_file, llm.insecure_skip_verify) can be set only there.
 ```
 
 `llm.key` の行には、キーが保存されているかどうか（ほかのユーザーが読める状態なら、そのパーミッションも）だけを表示し、キーそのものは表示しません。すべての起動で使う MCP サーバーは、トークンが保存されているかどうかと一緒に表示します。`moatly config --json` は `{"files": {...}, "values": [{"name", "value", "source"}], "mcp": [{"name", "url", "source", "token"}]}` の形式で出力します。
@@ -277,6 +280,8 @@ llm:
   model: qwen3-coder:30b
   context: 32768                   # コンテキスト長（トークン数）
   remote_approved: ""              # 後述の「このマシンの外にある LLM」を参照
+  ca_file: ""                      # 後述の「中継が信頼しない証明書」を参照
+  insecure_skip_verify: false      # 同じ節を参照。最後の手段
 ```
 
 未知のフィールドがあるとエラーになります。
@@ -367,7 +372,7 @@ moatly -p docs
 | `XDG_CONFIG_HOME` | `~/.config`（絶対パスの場合） |
 | `XDG_DATA_HOME` | `~/.local/share`（絶対パスの場合） |
 
-**サンドボックスの制限を緩めるフィールド（`profiles`、`workdir`、`llm.remote_approved`）は、設定ファイルでしか変更できません。** 環境変数では変更できません。
+**サンドボックスの制限を緩めるフィールドと、信頼する相手を変えるフィールド（`profiles`、`workdir`、`llm.remote_approved`、`llm.ca_file`、`llm.insecure_skip_verify`）は、設定ファイルでしか変更できません。** 環境変数では変更できません。
 
 ### このマシンの外にある LLM
 
@@ -375,6 +380,43 @@ moatly -p docs
 そのため moatly は、`config.yaml` の `llm.remote_approved` が `llm.url` と完全に同じ URL でない限り起動しません。この値は人が書く必要があります。
 
 LLM の種類は、その URL の `/api/version` への応答で判別します。問い合わせの時間は 3 秒間です。バージョンが返ってくれば Ollama として、それ以外の応答なら OpenAI 互換の API として扱い、URL に接続できなければ起動しません。
+
+#### 中継が信頼しない証明書
+
+LLM の中継は、`https` の LLM の証明書を、Mac のキーチェーンではなく中継のイメージにある CA の一覧で確かめます。社内の CA が発行した証明書や自己署名の証明書を使うサーバーでは、`moatly doctor` が通っても、エージェントには `502 Bad Gateway` が返り、中継のログ（`podman logs moatly-llmup-<hash>`）に `x509: certificate signed by unknown authority` が出ます。
+
+このようなサーバーを使う方法は 2 つあります。できるかぎり 1 つ目を使ってください。
+
+**1. CA を追加する: `llm.ca_file`。** 証明書を発行した CA の証明書がファイルで手に入る場合（社内の CA など）は、その CA も信頼するよう moatly に指定します。証明書の確認は有効なままです。
+
+```yaml
+llm:
+  url: https://llm.internal.example.com/v1
+  remote_approved: https://llm.internal.example.com/v1
+  ca_file: corp-ca.pem   # https のときだけ。このファイルでだけ書ける
+```
+
+- ファイルには、PEM 形式（`-----BEGIN CERTIFICATE-----`）の CA の証明書を 1 つ以上入れます。moatly は、通常の CA の一覧に加えて、この CA も信頼します。対象は LLM だけです。
+- パスは、絶対パスか、`config.yaml` のあるディレクトリからの相対パスで書きます（上の例は `~/.config/moatly/corp-ca.pem`）。`~` は展開されません。通常のファイルである必要があり、シンボリックリンクは使えません。エージェントに書き換えられないよう、エージェントを動かすディレクトリの外に置いてください。
+- 中継、起動時の確認、`moatly doctor` の 3 つが、同じ CA で証明書を確かめます。`moatly doctor` の `llm` の行に CA を追加していることが、`moatly config` にパスが表示されます。
+- moatly は起動のたびにこのファイルを読み、コピーを中継にだけ渡します。エージェントのコンテナには渡しません。ファイルを書き換えると、次の起動から新しい内容が使われます。
+- ファイルがない場合や、証明書が 1 つも入っていない場合、moatly は起動せず、`moatly doctor` が問題として報告します。
+- どの CA を信頼するかで、データを受け取れる相手が決まります。そのため、この行は人が書きます。AI エージェントが書いてはいけません。
+
+**2. 最後の手段: `llm.insecure_skip_verify` で確認を止める。** 自己署名の証明書を使うサーバーなど、CA のファイルが手に入らない場合にだけ使ってください。
+
+```yaml
+llm:
+  url: https://llm.internal.example.com/v1
+  remote_approved: https://llm.internal.example.com/v1
+  insecure_skip_verify: true   # https のときだけ。このファイルでだけ書ける
+```
+
+- **失うもの:** 承認したサーバーが本物かどうかを、moatly は確かめなくなります。そのサーバーまでの経路に割り込める相手（偽の DNS の応答を返す相手や、経路の途中の機械）が、エージェントの送るデータと API キーを受け取れます。
+- moatly は起動のたびに警告を出し、`moatly doctor` の `llm` の行と中継のログにも出ます。この行は AI エージェントが書いてはいけません。
+- `ca_file` と同時には書けません。両方を書いた設定ファイルでは、moatly は起動しません。
+
+どちらの設定も対象は LLM だけです。MCP のサーバーには効きません。
 
 #### 例: Claude API（Anthropic）
 
@@ -544,11 +586,14 @@ make help     # ターゲットの一覧を表示する
 結合テストは、Podman（`MOATLY_RUNTIME=docker` を指定した場合は Docker）で実際のサンドボックスを作成して動かします。一時的な設定ファイル（`MOATLY_CONFIG`）とデータディレクトリ（`XDG_DATA_HOME`）を使うため、利用者自身の設定には影響しません。テストは `tests/integration/` にあります（Go のテストと、`tests/integration/testdata/` の [testscript](https://pkg.go.dev/github.com/rogpeppe/go-internal/testscript) のファイル）。moatly はテストが自分でビルドします。ネットワークのテストは `127.0.0.1:11434` で動く Ollama を前提にしています。Ollama がないマシンでは、`tests/fake-ollama.conf` の代替を参照してください。
 
 ```sh
-make integration   # 下の 3 つをまとめて実行する
+make integration   # 下のすべてをまとめて実行する
 make integration-docker  # 同じテストを Docker で実行する（MOATLY_RUNTIME=docker）
 make test-net      # net_test.go: エージェントがアクセスできるもの・できないもの
 make test-agent    # testdata/agent.txtar: エージェントのコンテナ（ツール、権限、読み取り専用のイメージ）
 make test-workdir  # testdata/workdir.txtar: 作業ディレクトリ、会話履歴、エージェントの設定、API キー
+make test-mcp      # testdata/mcp.txtar: 中継を経由した外部の MCP サーバー
+make test-oauth    # testdata/oauth.txtar: MCP の OAuth のサインインとトークンの更新
+make test-tls      # testdata/tls.txtar: プライベート CA や自己署名の証明書を使う LLM
 ```
 
 `go test -v` で実行します。チェックはサブテスト、`# item:` の行、`batch add` の行のどれかで、1 つでも失敗すれば `go test` が失敗します。受け入れている既知のリスクは `KNOWN` としてログに出します。

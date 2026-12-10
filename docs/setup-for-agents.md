@@ -10,7 +10,7 @@ For Claude Code, the `moatly-setup` skill ([skills/moatly-setup/SKILL.md](../ski
 moatly exists to keep data and secrets away from AI agents. The agent that sets it up follows the same idea.
 
 1. **Never handle API keys or tokens.** Do not ask the person for a key, and do not read, write, copy or print one. If the LLM needs a key, ask the person to run `moatly login llm` themselves in their own terminal (see [API keys](#if-the-llm-needs-an-api-key)). It saves the key to `<data dir>/llm/key` with mode 0600. `<data dir>` is `$XDG_DATA_HOME/moatly` if `XDG_DATA_HOME` is an absolute path, and `~/.local/share/moatly` otherwise.
-2. **Never approve an LLM outside this machine.** Do not write `llm.remote_approved` (or `llm.url` pointing to another machine). The person writes it, because it decides where their data is sent.
+2. **Never approve an LLM outside this machine.** Do not write `llm.remote_approved` (or `llm.url` pointing to another machine). The person writes it, because it decides where their data is sent. The same goes for `llm.ca_file` and `llm.insecure_skip_verify`: the first decides which CA is trusted to say that a server is the approved one (a person chooses the CA), and the second turns that check off.
 3. **Ask the person before you:**
    - run anything with `sudo`;
    - install packages (`brew install`, `dnf install`, an installer script);

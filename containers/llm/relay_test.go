@@ -17,11 +17,22 @@ package main
 //   [x] Ollama の images（base64）は通す
 //   [x] ストリーミングの応答は溜めずに流す
 //   [x] https の上流は証明書を確かめる（確かめられなければ 502）
+//   [x] InsecureSkipVerify なら、https の上流の証明書を確かめない（自己署名でも届く）
+//   [x] CAFile があれば、その CA が署名した https の上流に届く（確かめは保ったまま）
+//   [x] CAFile が別の CA なら届かない（502）
+//   [x] CAFile が読めない・PEM の証明書が 1 つも無いなら、ハンドラーを作らない（起動しない）
 //   [x] 要求ごとにメソッド・パス・状態の番号（と拒んだ理由）だけを記録する。本文とキーは記録しない
 
 import (
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/x509"
+	"crypto/x509/pkix"
 	"encoding/json"
+	"encoding/pem"
 	"io"
+	"math/big"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -403,6 +414,17 @@ func TestHTTPSの上流は証明書を確かめる(t *testing.T) {
 	}
 }
 
+func TestInsecureSkipVerifyならHTTPSの上流の証明書を確かめない(t *testing.T) {
+	up := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.WriteString(w, `{"ok":true}`)
+	}))
+	defer up.Close()
+	w := do(t, Config{Mode: "openai", Upstream: up.URL, HostHeader: "x", Prefix: "/v1", Model: "m", InsecureSkipVerify: true}, "GET", "/v1/models", "")
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"ok"`) {
+		t.Errorf("code = %d %s", w.Code, w.Body)
+	}
+}
+
 func Test要求ごとにメソッドとパスと状態の番号だけを記録し本文とキーは記録しない(t *testing.T) {
 	u := newUpstream(t)
 	var buf strings.Builder
@@ -425,5 +447,73 @@ func Test要求ごとにメソッドとパスと状態の番号だけを記録�
 		if strings.Contains(got, secret) {
 			t.Errorf("log に %q が出た: %q", secret, got)
 		}
+	}
+}
+
+// writePEM は、証明書（DER）を PEM のファイルに書き、その場所を返す。
+func writePEM(t *testing.T, der []byte) string {
+	t.Helper()
+	p := filepath.Join(t.TempDir(), "ca.pem")
+	if err := os.WriteFile(p, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return p
+}
+
+// otherCA は、上流とは関係のない自己署名の CA の証明書（DER）。
+func otherCA(t *testing.T) []byte {
+	t.Helper()
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tmpl := &x509.Certificate{
+		SerialNumber: big.NewInt(1), Subject: pkix.Name{CommonName: "another CA"},
+		NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(time.Hour),
+		IsCA: true, BasicConstraintsValid: true, KeyUsage: x509.KeyUsageCertSign,
+	}
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &key.PublicKey, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return der
+}
+
+func TestCAFileがあればそのCAが署名したHTTPSの上流に届く(t *testing.T) {
+	up := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.WriteString(w, `{"ok":true}`)
+	}))
+	defer up.Close()
+	ca := writePEM(t, up.Certificate().Raw)
+	w := do(t, Config{Mode: "openai", Upstream: up.URL, HostHeader: "x", Prefix: "/v1", Model: "m", CAFile: ca}, "GET", "/v1/models", "")
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"ok"`) {
+		t.Errorf("code = %d %s", w.Code, w.Body)
+	}
+}
+
+func TestCAFileが別のCAなら届かない(t *testing.T) {
+	up := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.WriteString(w, "should not be reached")
+	}))
+	defer up.Close()
+	ca := writePEM(t, otherCA(t))
+	w := do(t, Config{Mode: "openai", Upstream: up.URL, HostHeader: "x", Prefix: "/v1", Model: "m", CAFile: ca}, "GET", "/v1/models", "")
+	if w.Code != http.StatusBadGateway || strings.Contains(w.Body.String(), "should not") {
+		t.Errorf("code = %d %s", w.Code, w.Body)
+	}
+}
+
+func TestCAFileが読めないかPEMの証明書が1つも無いならハンドラーを作らない(t *testing.T) {
+	cfg := Config{Mode: "openai", Upstream: "https://llm.example.com", HostHeader: "x", Prefix: "/v1", Model: "m"}
+	cfg.CAFile = filepath.Join(t.TempDir(), "missing.pem")
+	if _, err := NewHandler(cfg); err == nil {
+		t.Error("無いファイル: NewHandler() error = nil")
+	}
+	cfg.CAFile = filepath.Join(t.TempDir(), "empty.pem")
+	if err := os.WriteFile(cfg.CAFile, []byte("not a certificate\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := NewHandler(cfg); err == nil || !strings.Contains(err.Error(), "no certificate") {
+		t.Errorf("証明書の無いファイル: NewHandler() error = %v, want \"no certificate\"", err)
 	}
 }

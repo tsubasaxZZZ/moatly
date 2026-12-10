@@ -17,6 +17,33 @@ func Test設定は環境変数から読む(t *testing.T) {
 	}
 }
 
+func TestLLM_INSECURE_SKIP_VERIFYは1なら証明書を確かめず無いか0なら確かめる(t *testing.T) {
+	base := map[string]string{"LLM_MODE": "openai", "LLM_UPSTREAM": "https://h", "LLM_HOST_HEADER": "h", "LLM_PREFIX": "", "LLM_MODEL": "m"}
+	for v, want := range map[string]bool{"": false, "0": false, "1": true} {
+		m := map[string]string{"LLM_INSECURE_SKIP_VERIFY": v}
+		for k, x := range base {
+			m[k] = x
+		}
+		cfg, err := configFromEnv(env(m))
+		if err != nil || cfg.InsecureSkipVerify != want {
+			t.Errorf("LLM_INSECURE_SKIP_VERIFY=%q: InsecureSkipVerify = %v, %v; want %v", v, cfg.InsecureSkipVerify, err, want)
+		}
+	}
+	if cfg, err := configFromEnv(env(base)); err != nil || cfg.InsecureSkipVerify {
+		t.Errorf("無いとき: InsecureSkipVerify = %v, %v; want false", cfg.InsecureSkipVerify, err)
+	}
+	// 知らない値は、どちらとも決めずに起動しない（true・yes などを確かめないつもりで書いたのに確かめる、を防ぐ）
+	for _, v := range []string{"true", "yes", "2"} {
+		m := map[string]string{"LLM_INSECURE_SKIP_VERIFY": v}
+		for k, x := range base {
+			m[k] = x
+		}
+		if _, err := configFromEnv(env(m)); err == nil {
+			t.Errorf("LLM_INSECURE_SKIP_VERIFY=%q でも起動する", v)
+		}
+	}
+}
+
 func Test設定の環境変数が欠けていれば起動しない(t *testing.T) {
 	full := map[string]string{"LLM_MODE": "openai", "LLM_UPSTREAM": "https://h", "LLM_HOST_HEADER": "h", "LLM_PREFIX": "", "LLM_MODEL": "m"}
 	for k := range full {
@@ -84,5 +111,21 @@ func Test役割mcpはMCPの設定を環境変数から読みトークンのフ�
 		if _, err := roleFromEnv(env(m)); err == nil {
 			t.Errorf("%s が無くても起動する", k)
 		}
+	}
+}
+
+func TestLLM_CA_FILEはCAのファイルの場所で無ければ空(t *testing.T) {
+	base := map[string]string{"LLM_MODE": "openai", "LLM_UPSTREAM": "https://h", "LLM_HOST_HEADER": "h", "LLM_PREFIX": "", "LLM_MODEL": "m"}
+	if cfg, err := configFromEnv(env(base)); err != nil || cfg.CAFile != "" {
+		t.Errorf("無いとき: CAFile = %q, %v; want 空", cfg.CAFile, err)
+	}
+	base["LLM_CA_FILE"] = "/run/moatly-ca/ca.pem"
+	if cfg, err := configFromEnv(env(base)); err != nil || cfg.CAFile != "/run/moatly-ca/ca.pem" {
+		t.Errorf("CAFile = %q, %v; want /run/moatly-ca/ca.pem", cfg.CAFile, err)
+	}
+	// 確かめない設定と一緒なら、どちらとも決めずに起動しない（moatly は両方を渡さない）
+	base["LLM_INSECURE_SKIP_VERIFY"] = "1"
+	if _, err := configFromEnv(env(base)); err == nil {
+		t.Error("LLM_CA_FILE と LLM_INSECURE_SKIP_VERIFY=1: error = nil")
 	}
 }

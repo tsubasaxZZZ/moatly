@@ -208,18 +208,23 @@ func writeValues(out io.Writer, home string, values []config.Value) {
 		if v.Value == "" {
 			return "(none)"
 		}
+		if v.Name == "llm.ca_file" {
+			// 値がパスなのはこれだけ。出どころと同じく ~ で短くする
+			return short(home, v.Value)
+		}
 		return v.Value
 	}
-	width := 0
+	width, nameWidth := 0, 0
 	for _, v := range values {
 		width = max(width, len(shown(v)))
+		nameWidth = max(nameWidth, len(v.Name))
 	}
 	for _, v := range values {
 		src := v.Source
 		if filepath.IsAbs(src) {
 			src = short(home, src)
 		}
-		fmt.Fprintf(out, "%-17s%-*s   %s\n", v.Name, width, shown(v), src)
+		fmt.Fprintf(out, "%-*s  %-*s   %s\n", nameWidth, v.Name, width, shown(v), src)
 	}
 }
 
@@ -254,7 +259,8 @@ func (h ConfigHost) keyValue() config.Value {
 // howToChange は、moatly config の最後の案内。config は見るだけで、値はファイルで変える。
 const howToChange = `
 To change a value, edit the settings file. Fields that widen the
-sandbox (profiles, workdir, remote_approved) can be set only there.
+sandbox or change whom it trusts (profiles, workdir, remote_approved,
+llm.ca_file, llm.insecure_skip_verify) can be set only there.
 `
 
 // AddConfig は、moatly config（効いている設定を見るだけ）を cmd に足す。

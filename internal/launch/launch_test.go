@@ -24,6 +24,10 @@ package launch
 //   [x] キーのフォルダがシンボリックリンクなら止める（リンクの先をマウントしない）
 //   [x] API キーのファイルの権限が広ければ、chmod の案内付きで止める
 //   [x] 外の LLM が承認されていなければ止める
+//   [x] llm.ca_file なら、CA を置いたフォルダを後ろの中継にだけ読み取り専用でマウントし、LLM_CA_FILE を渡す（エージェント・proxy・前の中継には渡さない。警告は出さない）
+//   [x] llm.ca_file のファイルが無ければ、何も作らずに止まる
+//   [x] 証明書を確かめないときの警告の 2 行目は、経路に割り込める相手（偽の DNS の応答・途中の機械）が受け取れる、と言う
+//   [x] llm.insecure_skip_verify なら、証明書を確かめないことを標準エラーに警告し、後ろの中継に LLM_INSECURE_SKIP_VERIFY=1 を渡す
 //   [x] ランタイムにつながらなければ、次にやること（podman machine start）を示して止める
 //   [x] 設定の runtime が podman・docker 以外なら止める
 //   [x] ローカルの rootless の Podman（podman info が Rootless=true・ServiceIsRemote=false）なら、エージェントにだけ keep-id を付ける（中継には付けない）
@@ -117,7 +121,7 @@ func (h *testHost) host() Host {
 			}
 			return h.exitCode, nil
 		},
-		IsOllama: func(string) (bool, error) { return h.ollama, h.ollamaErr },
+		IsOllama: func(string, LLMTLS) (bool, error) { return h.ollama, h.ollamaErr },
 		Defs: fstest.MapFS{
 			"agent/Containerfile": {Data: []byte("FROM fedora")},
 			"proxy/Containerfile": {Data: []byte("FROM alpine")},
@@ -461,6 +465,21 @@ func TestRun_外のLLMが承認されていなければ止まる(t *testing.T) {
 	}
 }
 
+func TestRun_insecure_skip_verifyなら警告を出し後ろの中継に伝える(t *testing.T) {
+	h := newTestHost(t)
+	h.ollama = false
+	h.writeConfig("llm:\n  url: https://llm.example.com/v1\n  remote_approved: https://llm.example.com/v1\n  insecure_skip_verify: true\n")
+	h.mustRun(Options{})
+	want := "WARNING: not verifying the TLS certificate of https://llm.example.com/v1"
+	if !strings.Contains(h.stderr.String(), want) {
+		t.Errorf("stderr = %q, want %q", h.stderr.String(), want)
+	}
+	relay := Relay{Mode: "openai", Upstream: "https://llm.example.com:443", HostHeader: "llm.example.com", Prefix: "/v1", Model: "qwen3-coder:30b", InsecureSkipVerify: true}
+	if llm := h.serviceRun(RelayBackContainer(relay.Hash())); !hasArgPair(llm, "-e", "LLM_INSECURE_SKIP_VERIFY=1") {
+		t.Errorf("llm = %q, want -e LLM_INSECURE_SKIP_VERIFY=1", llm)
+	}
+}
+
 func TestRun_ランタイムにつながらなければpodman_machine_startを案内する(t *testing.T) {
 	h := newTestHost(t)
 	h.fake.fails["version"] = true
@@ -532,5 +551,63 @@ func TestRun_作業フォルダがmoatlyの置き場所と重なれば止まる(
 				t.Errorf("%s: 止まらずに exec した", name)
 			}
 		}
+	}
+}
+
+func TestRun_ca_fileならCAのフォルダを後ろの中継にだけマウントしLLM_CA_FILEを渡す(t *testing.T) {
+	h := newTestHost(t)
+	h.ollama = false
+	ca := testCA(t, "corp")
+	caFile := filepath.Join(h.home, ".config", "moatly", "corp-ca.pem")
+	h.writeConfig("llm:\n  url: https://llm.example.com/v1\n  remote_approved: https://llm.example.com/v1\n  ca_file: corp-ca.pem\n")
+	if err := os.WriteFile(caFile, ca, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	args := h.mustRun(Options{})
+	tls := LLMTLS{CA: ca}
+	relay := Relay{Mode: "openai", Upstream: "https://llm.example.com:443", HostHeader: "llm.example.com", Prefix: "/v1", Model: "qwen3-coder:30b", CAHash: tls.CAHash()}
+	dir := filepath.Join(h.home, ".local", "share", "moatly", "llm-ca", tls.CAHash())
+	back := h.serviceRun(RelayBackContainer(relay.Hash()))
+	if want := "type=bind,src=" + dir + ",dst=/run/moatly-ca,readonly"; !hasArgPair(back, "--mount", want) {
+		t.Errorf("back = %q, want --mount %s", back, want)
+	}
+	if !hasArgPair(back, "-e", "LLM_CA_FILE=/run/moatly-ca/ca.pem") {
+		t.Errorf("back = %q, want -e LLM_CA_FILE=/run/moatly-ca/ca.pem", back)
+	}
+	set := SetHash(nil, relay.Hash())
+	for _, a := range append(append(args, h.serviceRun(ProxyContainer(set))...), h.serviceRun(RelayContainer(relay.Hash()))...) {
+		if strings.Contains(a, "moatly-ca") || strings.Contains(a, "llm-ca") || strings.Contains(a, "corp-ca.pem") || strings.Contains(a, "LLM_CA_FILE") {
+			t.Errorf("エージェント・proxy・前の中継に CA が渡った: %q", a)
+		}
+	}
+	if strings.Contains(h.stderr.String(), "WARNING") {
+		t.Errorf("確かめは保たれているのに警告が出た: %q", h.stderr.String())
+	}
+}
+
+func TestRun_ca_fileのファイルが無ければ何も作らずに止まる(t *testing.T) {
+	h := newTestHost(t)
+	h.ollama = false
+	h.writeConfig("llm:\n  url: https://llm.example.com/v1\n  remote_approved: https://llm.example.com/v1\n  ca_file: missing.pem\n")
+	err := h.run(Options{})
+	if err == nil || !strings.Contains(err.Error(), "llm.ca_file") {
+		t.Fatalf("Run() error = %v, want llm.ca_file のエラー", err)
+	}
+	for _, c := range h.fake.calls {
+		if len(c) > 0 && (c[0] == "run" || c[0] == "build" || c[0] == "network") {
+			t.Errorf("止まる前に何かを作った: %q", c)
+		}
+	}
+	if h.execArgs != nil {
+		t.Error("エージェントを起動した")
+	}
+}
+
+func TestInsecureWarning_2行目は経路に割り込める相手が受け取れると言う(t *testing.T) {
+	got := InsecureWarning("https://llm.example.com/v1")
+	want := "WARNING: not verifying the TLS certificate of https://llm.example.com/v1 (llm.insecure_skip_verify).\n" +
+		"Whoever can get onto the path to that server (with a spoofed DNS answer, or a machine in the middle) receives what the agent sends and the API key."
+	if got != want {
+		t.Errorf("InsecureWarning() =\n%s\nwant\n%s", got, want)
 	}
 }

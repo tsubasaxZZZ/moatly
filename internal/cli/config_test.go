@@ -10,6 +10,8 @@ package cli
 //   [x] llm.key は not set / set / 権限が広ければ chmod 600 の案内。出どころはキーのファイルの場所。中身は読まない
 //   [x] llm.key がふつうのファイルでない（リンクなど）なら、そう出す
 //   [x] llm.key を確かめられない（Lstat のほかのエラー）なら、not set と言わずにエラーを出す
+//   [x] llm.ca_file（LLM の証明書を確かめるのに足す CA のファイル）を出す。文字の表示では ~ で短くする（--json は絶対パス）
+//   [x] 名前の長い行（llm.insecure_skip_verify）でも、名前と値のあいだを空ける
 //   [x] 最後に、値の変え方（設定ファイルを直す。柵を広げる値はそこでだけ）を出す
 //   [x] --json は {"files": {...}, "values": [{"name","value","source"}]}
 //   [x] 使える MCP（設定ファイルと、設定の profiles の分）を、名前・URL・書いてある場所・トークンの有無で出す。無ければ add の案内
@@ -230,7 +232,7 @@ func TestShowConfig_llmkeyを確かめられなければnotsetと言わない(t 
 }
 
 func TestShowConfig_最後に値の変え方を出す(t *testing.T) {
-	const want = "\n\nTo change a value, edit the settings file. Fields that widen the\nsandbox (profiles, workdir, remote_approved) can be set only there.\n"
+	const want = "\n\nTo change a value, edit the settings file. Fields that widen the\nsandbox or change whom it trusts (profiles, workdir, remote_approved,\nllm.ca_file, llm.insecure_skip_verify) can be set only there.\n"
 	if out := showConfig(t, configHost(t)); !strings.HasSuffix(out, want) {
 		t.Errorf("最後が違う:\n%s", out)
 	}
@@ -270,7 +272,7 @@ func TestShowConfig_jsonはfilesとvaluesを出す(t *testing.T) {
 	for _, v := range got.Values {
 		names = append(names, v.Name)
 	}
-	if want := []string{"llm.url", "llm.model", "llm.context", "llm.key", "runtime", "agent", "workdir", "profiles", "remote_approved"}; !reflect.DeepEqual(names, want) {
+	if want := []string{"llm.url", "llm.model", "llm.context", "llm.key", "runtime", "agent", "workdir", "profiles", "remote_approved", "llm.ca_file", "llm.insecure_skip_verify"}; !reflect.DeepEqual(names, want) {
 		t.Errorf("values の名前 = %v, want %v", names, want)
 	}
 	// 出どころのパスは短くしない（スクリプトで使えるように）。空の値は空のまま
@@ -363,5 +365,37 @@ func TestShowConfig_MCPの名前が重なっていればMCPの節に誤りを出
 	out := showConfig(t, h)
 	if !strings.Contains(out, "MCP servers: error: MCP server \"docs\" is defined in both") || !strings.Contains(out, "llm.url ") {
 		t.Errorf("out = %s", out)
+	}
+}
+
+func TestShowConfig_ca_fileを出し文字の表示ではホームを短くする(t *testing.T) {
+	h := configHost(t)
+	cfg := filepath.Join(h.Home, ".config", "moatly", "config.yaml")
+	if err := os.MkdirAll(filepath.Dir(cfg), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(cfg, []byte("llm:\n  url: https://llm.example.com/v1\n  remote_approved: https://llm.example.com/v1\n  ca_file: corp-ca.pem\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	out := showConfig(t, h)
+	var line string
+	for _, l := range strings.Split(out, "\n") {
+		if line == "" && strings.HasPrefix(l, "llm.ca_file") {
+			line = strings.Join(strings.Fields(l), " ")
+		}
+	}
+	if want := "llm.ca_file ~/.config/moatly/corp-ca.pem ~/.config/moatly/config.yaml"; line != want {
+		t.Errorf("llm.ca_file の行 = %q, want %q\n%s", line, want, out)
+	}
+}
+
+func TestShowConfig_名前の長い行でも名前と値のあいだを空ける(t *testing.T) {
+	out := showConfig(t, configHost(t))
+	if got := line(t, out, "llm.insecure_skip_verify"); !strings.HasPrefix(got, "llm.insecure_skip_verify  false") {
+		t.Errorf("行 = %q, want 名前のあとに空白 2 つと値", got)
+	}
+	// ほかの行も同じ幅に揃う
+	if got := line(t, out, "llm.url"); !strings.HasPrefix(got, "llm.url                   http://") {
+		t.Errorf("行 = %q, want 名前の幅を一番長い名前に揃える", got)
 	}
 }

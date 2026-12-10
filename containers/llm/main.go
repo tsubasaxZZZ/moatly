@@ -31,6 +31,9 @@ const socketWait = 10 * time.Second
 //	LLM_HOST_HEADER  宛先に送る Host ヘッダー
 //	LLM_PREFIX       OpenAI 互換の API のパス（例 /v1。空でもよい）
 //	LLM_MODEL        上流に送る model（エージェントが何を送っても、これに書き換える）
+//	LLM_INSECURE_SKIP_VERIFY  1 なら https の上流の証明書を確かめない（無いか空か 0 なら確かめる。ほかの値なら起動しない）
+//	LLM_CA_FILE      https の上流の証明書を確かめるのに、イメージの CA の一覧に加えて使う CA の PEM のファイル（無いか空なら足さない。
+//	                 moatly は CA のフォルダを /run/moatly-ca に読み取り専用でマウントする。LLM_INSECURE_SKIP_VERIFY=1 とは一緒に渡せない）
 func configFromEnv(lookup func(string) (string, bool)) (Config, error) {
 	cfg := Config{KeyFile: KeyFile}
 	for _, f := range []struct {
@@ -52,6 +55,17 @@ func configFromEnv(lookup func(string) (string, bool)) (Config, error) {
 	}
 	if cfg.Mode != "ollama" && cfg.Mode != "openai" {
 		return Config{}, fmt.Errorf("LLM_MODE must be ollama or openai, not %q", cfg.Mode)
+	}
+	switch v, _ := lookup("LLM_INSECURE_SKIP_VERIFY"); v {
+	case "", "0":
+	case "1":
+		cfg.InsecureSkipVerify = true
+	default:
+		return Config{}, fmt.Errorf("LLM_INSECURE_SKIP_VERIFY must be 1 or 0, not %q", v)
+	}
+	cfg.CAFile, _ = lookup("LLM_CA_FILE")
+	if cfg.CAFile != "" && cfg.InsecureSkipVerify {
+		return Config{}, fmt.Errorf("LLM_CA_FILE and LLM_INSECURE_SKIP_VERIFY=1 cannot be set together")
 	}
 	return cfg, nil
 }
@@ -110,6 +124,12 @@ func main() {
 		log.Printf("moatly-llm: relaying %s to the MCP server %s (%s%s)", SocketFile, r.mcp.Name, r.mcp.Upstream, r.mcp.Path)
 	} else {
 		log.Printf("moatly-llm: relaying %s to %s (%s, model %s)", SocketFile, r.cfg.Upstream, r.cfg.Mode, r.cfg.Model)
+		if r.cfg.InsecureSkipVerify {
+			log.Printf("moatly-llm: WARNING: not verifying the TLS certificate of %s (llm.insecure_skip_verify)", r.cfg.Upstream)
+		}
+		if r.cfg.CAFile != "" {
+			log.Printf("moatly-llm: also trusting the CA certificates in %s (llm.ca_file)", r.cfg.CAFile)
+		}
 	}
 	log.Fatal(srv.Serve(l))
 }

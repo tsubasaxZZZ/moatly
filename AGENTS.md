@@ -27,7 +27,7 @@ Rules:
 |---|---|---|
 | Go unit tests | `*_test.go` in each package | `go test ./...` |
 | The installer's test (no network, no runtime) | `tests/install.sh` | `tests/install.sh` |
-| Integration tests (containers and networks) | `tests/integration/` (build tag `integration`): `net_test.go` and the testscript files `testdata/agent.txtar`, `testdata/workdir.txtar` | `make integration` (Podman) or `make integration-docker` (Docker). The tests build moatly themselves |
+| Integration tests (containers and networks) | `tests/integration/` (build tag `integration`): `net_test.go` and the testscript files in `testdata/` (`agent`, `workdir`, `mcp`, `oauth`, `tls`) | `make integration` (Podman) or `make integration-docker` (Docker). The tests build moatly themselves |
 
 `make check` runs `go vet ./...` (also with `-tags integration`, so the integration tests must compile), the Go unit tests and `tests/install.sh`; CI runs it on every pull request. Separately, CI runs the integration tests with Podman in a Fedora 45 VM (`.github/workflows/integration.yml`), but not on macOS, so run them on your Mac when you change the sandbox.
 

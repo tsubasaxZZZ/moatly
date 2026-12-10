@@ -3,6 +3,8 @@ package config
 // テストリスト（moatly config のための、効いている値と出どころ）
 //   [x] 設定ファイルも環境変数もなければ、どれも初期値で、出どころは default
 //   [x] 設定ファイルに書いた値は、出どころが設定ファイルのパス（初期値と同じ値でも）
+//   [x] llm.insecure_skip_verify も出す（true / false。設定ファイルにだけ書ける）
+//   [x] llm.ca_file も出す（絶対パスにしたもの。書かなければ空。設定ファイルにだけ書ける）
 //   [x] 環境変数で上書きした値は、出どころが環境変数の名前（設定ファイルより先）
 //   - profiles はカンマで並べる。空なら値は空（strings.Join のまま。最初から通るので書かない）
 //   - 設定ファイルや環境変数が正しくなければエラー（Load・ApplyEnv のエラーをそのまま返す。最初から通るので書かない）
@@ -31,6 +33,8 @@ func TestEffective_何もなければどれも初期値で出どころはdefault
 		{"workdir", "ro", "default"},
 		{"profiles", "", "default"},
 		{"remote_approved", "", "default"},
+		{"llm.ca_file", "", "default"},
+		{"llm.insecure_skip_verify", "false", "default"},
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("Effective =\n%v\nwant\n%v", got, want)
@@ -100,5 +104,29 @@ func TestEffective_環境変数で上書きした値は出どころが環境変�
 		if v := find(t, got, want.Name); v != want {
 			t.Errorf("%s = %+v, want %+v", want.Name, v, want)
 		}
+	}
+}
+
+func TestEffective_insecure_skip_verifyは設定ファイルに書けば出どころが設定ファイル(t *testing.T) {
+	p := writeConfig(t, "llm:\n  url: https://llm.example.com/v1\n  insecure_skip_verify: true\n")
+	got, err := Effective(p, noEnv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := Value{"llm.insecure_skip_verify", "true", p}
+	if v := find(t, got, want.Name); v != want {
+		t.Errorf("%s = %+v, want %+v", want.Name, v, want)
+	}
+}
+
+func TestEffective_ca_fileは絶対パスにして出し出どころは設定ファイル(t *testing.T) {
+	p := writeConfig(t, "llm:\n  url: https://llm.example.com/v1\n  ca_file: corp-ca.pem\n")
+	got, err := Effective(p, noEnv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := Value{"llm.ca_file", filepath.Join(filepath.Dir(p), "corp-ca.pem"), p}
+	if v := find(t, got, want.Name); v != want {
+		t.Errorf("%s = %+v, want %+v", want.Name, v, want)
 	}
 }

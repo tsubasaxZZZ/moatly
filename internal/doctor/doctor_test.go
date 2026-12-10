@@ -27,6 +27,11 @@ package doctor
 //   [x] 届かなければ fail（Ollama を起動する案内、needs_human）
 //   [x] llm.url の形が違えば config だけ fail（llm は skip。二重に数えない）
 //   [x] 外の LLM で remote_approved が合わなければ fail（設定の書き方、needs_human）。問い合わせない
+//   [x] llm.insecure_skip_verify なら、llm と model の問い合わせも証明書を確かめない（中継と同じ）。書かなければ確かめる
+//   [x] llm.ca_file なら、llm と model の問い合わせも同じ CA を足して確かめる（中継と同じ）
+//   [x] llm.ca_file なら、llm は ok で、詳細に CA を足していることを出す（警告ではない。確かめは保たれている）
+//   [x] llm.ca_file のファイルが無い・PEM の証明書が無い・シンボリックリンクなら、llm は fail（needs_human）で、LLM には問い合わせない
+//   [x] llm.insecure_skip_verify なら、llm は ok のまま（人が選んだ設定なので問題に数えない）で、詳細に ⚠ と、AI エージェントが書かない行であることを出す
 //   model
 //   [x] Ollama で /api/tags にあれば ok、無ければ fail（ollama pull、大きなダウンロード、needs_human）
 //   [x] タグを省いたモデル名は :latest と同じとみなす
@@ -67,8 +72,10 @@ package doctor
 //   [x] --json の形
 
 import (
+	"encoding/pem"
 	"errors"
 	"fmt"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -109,16 +116,18 @@ func (f *fakeEngine) Run(args ...string) error {
 
 // world は、テストの中の外の世界。
 type world struct {
-	home    string
-	env     map[string]string
-	goos    string
-	found   *runtime.Found // nil なら見つからない
-	eng     *fakeEngine
-	ollama  bool  // /api/version が Ollama
-	llmErr  error // LLM に届かない
-	gets    map[string]httpReply
-	getURLs []string
-	isOURLs []string
+	home     string
+	env      map[string]string
+	goos     string
+	found    *runtime.Found // nil なら見つからない
+	eng      *fakeEngine
+	ollama   bool  // /api/version が Ollama
+	llmErr   error // LLM に届かない
+	gets     map[string]httpReply
+	getURLs  []string
+	isOURLs  []string
+	insecure []bool   // IsOllama と Get に渡した insecure（呼んだ順）
+	cas      []string // IsOllama と Get に渡した CA（呼んだ順）
 }
 
 type httpReply struct {
@@ -165,15 +174,21 @@ func (w *world) host() Host {
 			return *w.found, nil
 		},
 		Engine: func(runtime.Found) Engine { return w.eng },
-		IsOllama: func(u string) (bool, error) {
+		IsOllama: func(u string, tls launch.LLMTLS) (bool, error) {
+			insecure := tls.InsecureSkipVerify
 			w.isOURLs = append(w.isOURLs, u)
+			w.insecure = append(w.insecure, insecure)
+			w.cas = append(w.cas, string(tls.CA))
 			if w.llmErr != nil {
 				return false, w.llmErr
 			}
 			return w.ollama, nil
 		},
-		Get: func(u string) (int, []byte, error) {
+		Get: func(u string, tls launch.LLMTLS) (int, []byte, error) {
+			insecure := tls.InsecureSkipVerify
 			w.getURLs = append(w.getURLs, u)
+			w.insecure = append(w.insecure, insecure)
+			w.cas = append(w.cas, string(tls.CA))
 			if w.llmErr != nil {
 				return 0, nil, w.llmErr
 			}
@@ -418,6 +433,36 @@ func TestRun_外のLLMでremote_approvedが合わなければfailで問い合わ
 	}
 	if c := check(t, r, "config"); c.Status != OK {
 		t.Errorf("承認は llm の項目で見る: config = %+v", c)
+	}
+}
+
+func TestRun_insecure_skip_verifyなら問い合わせも証明書を確かめず書かなければ確かめる(t *testing.T) {
+	w := newWorld(t)
+	w.ollama = false
+	w.writeConfig(t, "llm:\n  url: https://llm.example.com/v1\n  remote_approved: https://llm.example.com/v1\n  insecure_skip_verify: true\n")
+	Run(w.host())
+	if len(w.insecure) != 2 || !w.insecure[0] || !w.insecure[1] {
+		t.Errorf("IsOllama・Get に渡した insecure = %v, want [true true]", w.insecure)
+	}
+	w = newWorld(t)
+	w.ollama = false
+	w.writeConfig(t, "llm:\n  url: https://llm.example.com/v1\n  remote_approved: https://llm.example.com/v1\n")
+	Run(w.host())
+	if len(w.insecure) != 2 || w.insecure[0] || w.insecure[1] {
+		t.Errorf("書かなければ insecure = %v, want [false false]", w.insecure)
+	}
+}
+
+func TestRun_insecure_skip_verifyならllmはokのまま詳細に警告とAIエージェントが書かない行であることを出す(t *testing.T) {
+	w := newWorld(t)
+	w.ollama = false
+	w.writeConfig(t, "llm:\n  url: https://llm.example.com/v1\n  remote_approved: https://llm.example.com/v1\n  insecure_skip_verify: true\n")
+	r := Run(w.host())
+	c := check(t, r, "llm")
+	for _, want := range []string{"⚠", "TLS certificate not verified", "llm.insecure_skip_verify", "an AI agent must not write this line"} {
+		if c.Status != OK || !strings.Contains(c.Detail, want) {
+			t.Errorf("llm = %+v, want ok で詳細に %q", c, want)
+		}
 	}
 }
 
@@ -838,5 +883,70 @@ func TestRun_サインインの期限が切れ更新できなければmcpはfail
 	c := check(t, Run(h), "mcp")
 	if c.Status != Fail || !strings.Contains(c.Detail, "sign-in expired") || c.Fix != "a person signs in again: moatly mcp login docs" || !c.NeedsHuman {
 		t.Errorf("mcp = %+v", c)
+	}
+}
+
+// caPEM は、テストのための自己署名の CA の証明書（PEM）。
+func caPEM(t *testing.T) []byte {
+	t.Helper()
+	srv := httptest.NewTLSServer(nil)
+	defer srv.Close()
+	return pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: srv.Certificate().Raw})
+}
+
+const caConfig = "llm:\n  url: https://llm.example.com/v1\n  remote_approved: https://llm.example.com/v1\n  ca_file: corp-ca.pem\n"
+
+func TestRun_ca_fileなら問い合わせも同じCAを足して確かめllmの詳細にCAを足していることを出す(t *testing.T) {
+	w := newWorld(t)
+	w.ollama = false
+	cfg := w.writeConfig(t, caConfig)
+	ca := caPEM(t)
+	if err := os.WriteFile(filepath.Join(filepath.Dir(cfg), "corp-ca.pem"), ca, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	r := Run(w.host())
+	if len(w.cas) != 2 || w.cas[0] != string(ca) || w.cas[1] != string(ca) {
+		t.Errorf("IsOllama・Get に渡した CA が、ファイルの中身でない: %q", w.cas)
+	}
+	c := check(t, r, "llm")
+	want := "https://llm.example.com/v1 (OpenAI-compatible; also trusting the CA certificates in ~/.config/moatly/corp-ca.pem, llm.ca_file)"
+	if c.Status != OK || c.Detail != want {
+		t.Errorf("llm = %+v, want ok %q", c, want)
+	}
+}
+
+func TestRun_ca_fileのファイルが使えなければllmはfailでLLMには問い合わせない(t *testing.T) {
+	for name, put := range map[string]func(t *testing.T, p string){
+		"無い": func(t *testing.T, p string) {},
+		"証明書が無い": func(t *testing.T, p string) {
+			if err := os.WriteFile(p, []byte("not a certificate\n"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		},
+		"シンボリックリンク": func(t *testing.T, p string) {
+			real := filepath.Join(t.TempDir(), "real.pem")
+			if err := os.WriteFile(real, caPEM(t), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink(real, p); err != nil {
+				t.Fatal(err)
+			}
+		},
+	} {
+		w := newWorld(t)
+		w.ollama = false
+		cfg := w.writeConfig(t, caConfig)
+		put(t, filepath.Join(filepath.Dir(cfg), "corp-ca.pem"))
+		r := Run(w.host())
+		c := check(t, r, "llm")
+		if c.Status != Fail || !c.NeedsHuman || !strings.Contains(c.Detail, "llm.ca_file") || !strings.Contains(c.Fix, "a person") || !strings.Contains(c.Fix, "llm.ca_file") {
+			t.Errorf("%s: llm = %+v, want fail（needs_human）で llm.ca_file を人が直す案内", name, c)
+		}
+		if !strings.Contains(c.Note, "an AI agent must not") {
+			t.Errorf("%s: Note = %q, want AI エージェントが書かない行であること", name, c.Note)
+		}
+		if len(w.isOURLs) != 0 || len(w.getURLs) != 0 {
+			t.Errorf("%s: 確かめ方が決まらないのに LLM に問い合わせた: %v %v", name, w.isOURLs, w.getURLs)
+		}
 	}
 }

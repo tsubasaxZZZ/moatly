@@ -15,6 +15,13 @@ package sandbox
 //   [x] --rw なしなら .git を重ねない（全体が読み取り専用）
 //   [x] --rw で .git がシンボリックリンク（など、フォルダでもファイルでもないもの）なら止める
 //   [x] --rw なしなら .git がシンボリックリンクでも止めない
+//   [x] --out なら、そのフォルダを /out に書き込める形でマウントする（/work は読み取り専用のまま）
+//   [x] --out なしなら /out は無い
+//   [x] 出力フォルダが作業フォルダと同じ・中・親なら止める
+//   [x] 出力フォルダがホームや / やホームの上なら止める
+//   [x] 出力フォルダが moatly の置き場所と重なれば止める
+//   [x] 出力フォルダの直下の .git がフォルダかファイルなら /out/.git に読み取り専用で重ねる（/out のあと）
+//   [x] 出力フォルダの .git がシンボリックリンクなどなら止める
 //   [ ] エージェントの定義（goose）から、起動のコマンドと設定を組み立てる
 // 別の部品のテストリストへ移したもの
 //   設定で workdir: rw なら --rw がなくても書ける → 設定を読む部品（Plan には RW として渡る）
@@ -228,5 +235,128 @@ func TestPlan_rwでgitがシンボリックリンクなどなら止める(t *tes
 		if !errors.Is(err, ErrGitNotPlain) {
 			t.Errorf("kind %d: error = %v, want ErrGitNotPlain", kind, err)
 		}
+	}
+}
+
+// withOut は、出力フォルダを指定したときの入力。
+func withOut() Input {
+	in := alice()
+	in.OutDir = "/Users/alice/cases/12345-notes"
+	return in
+}
+
+func TestPlan_outならそのフォルダをoutに書き込める形でマウントする(t *testing.T) {
+	spec := mustPlan(t, withOut())
+	m, ok := spec.MountAt("/out")
+	if !ok {
+		t.Fatalf("/out へのマウントがない: %+v", spec.Mounts)
+	}
+	if m.Source != "/Users/alice/cases/12345-notes" || m.ReadOnly {
+		t.Errorf("mount = %+v, want 出力フォルダを書き込める形で", m)
+	}
+	if w, _ := spec.MountAt("/work"); !w.ReadOnly {
+		t.Errorf("/work = %+v, want 作業フォルダは読み取り専用のまま", w)
+	}
+}
+
+func TestPlan_outなしならoutは無い(t *testing.T) {
+	if m, ok := mustPlan(t, alice()).MountAt("/out"); ok {
+		t.Errorf("/out = %+v, want 無い", m)
+	}
+}
+
+func TestPlan_出力フォルダが作業フォルダと重なれば止める(t *testing.T) {
+	// 作業フォルダを含むなら --rw と同じになる。中なら害は小さいが、ルールを単純にしておく
+	for dir, ok := range map[string]bool{
+		"/Users/alice/data/case1":       false,
+		"/Users/alice/data/case1/notes": false,
+		"/Users/alice/data":             false,
+		"/Users/alice/data/case1x":      true,
+		"/Users/alice/data/case2":       true,
+	} {
+		in := alice()
+		in.OutDir = dir
+		_, err := Plan(in)
+		if (err == nil) != ok {
+			t.Errorf("OutDir %s: error = %v, want ok=%v", dir, err, ok)
+		}
+		if err != nil && !errors.Is(err, ErrOutDirOverlapsWork) {
+			t.Errorf("OutDir %s: error = %v, want ErrOutDirOverlapsWork", dir, err)
+		}
+	}
+}
+
+func TestPlan_出力フォルダが広すぎれば止める(t *testing.T) {
+	// 書けるだけでなく見えるので、~/.ssh などの秘密が柵の中に入ってしまう
+	for _, dir := range []string{"/Users/alice", "/", "/Users", "/Users/alice/"} {
+		in := Input{WorkDir: "/Volumes/data/case1", Home: "/Users/alice", OutDir: dir}
+		_, err := Plan(in)
+		if !errors.Is(err, ErrOutDirTooBroad) {
+			t.Errorf("OutDir %q: error = %v, want ErrOutDirTooBroad", dir, err)
+		}
+	}
+}
+
+func TestPlan_出力フォルダがmoatlyの置き場所と重なれば止める(t *testing.T) {
+	// キーが読め、設定を書き換えて次の起動で柵を広げられる
+	protected := []string{"/Users/alice/.config/moatly", "/Users/alice/.local/share/moatly"}
+	for dir, ok := range map[string]bool{
+		"/Users/alice/.config/moatly":               false,
+		"/Users/alice/.config/moatly/profiles":      false,
+		"/Users/alice/.config":                      false,
+		"/Users/alice/.local/share/moatly/sessions": false,
+		"/Users/alice/.config/moatlyx":              true,
+		"/Users/alice/notes":                        true,
+	} {
+		in := alice()
+		in.Protected = protected
+		in.OutDir = dir
+		_, err := Plan(in)
+		if (err == nil) != ok {
+			t.Errorf("OutDir %s: error = %v, want ok=%v", dir, err, ok)
+		}
+		if err != nil && !errors.Is(err, ErrOutDirHoldsMoatly) {
+			t.Errorf("OutDir %s: error = %v, want ErrOutDirHoldsMoatly", dir, err)
+		}
+	}
+}
+
+func TestPlan_出力フォルダのgitがフォルダかファイルならoutのあとに読み取り専用で重ねる(t *testing.T) {
+	// 出力フォルダが git のリポジトリでも、フックや設定を書き換えられないようにする（--rw の .git と同じ）
+	for _, kind := range []GitEntry{GitDir, GitFile} {
+		in := withOut()
+		in.OutGit = kind
+		spec := mustPlan(t, in)
+		n := len(spec.Mounts)
+		if n < 2 || spec.Mounts[n-2].Target != "/out" || spec.Mounts[n-1].Target != "/out/.git" {
+			t.Fatalf("kind %d: Mounts = %+v, want 最後が /out, /out/.git の順", kind, spec.Mounts)
+		}
+		if m := spec.Mounts[n-1]; m.Source != "/Users/alice/cases/12345-notes/.git" || !m.ReadOnly {
+			t.Errorf("kind %d: mount = %+v, want 出力フォルダの .git を読み取り専用で", kind, m)
+		}
+	}
+}
+
+func TestPlan_出力フォルダにgitが無ければoutだけ(t *testing.T) {
+	if m, ok := mustPlan(t, withOut()).MountAt("/out/.git"); ok {
+		t.Errorf("/out/.git = %+v, want 無い", m)
+	}
+}
+
+func TestPlan_出力フォルダのgitがシンボリックリンクなどなら止める(t *testing.T) {
+	for _, kind := range []GitEntry{GitSymlink, GitOther} {
+		in := withOut()
+		in.OutGit = kind
+		if _, err := Plan(in); !errors.Is(err, ErrOutGitNotPlain) {
+			t.Errorf("kind %d: error = %v, want ErrOutGitNotPlain", kind, err)
+		}
+	}
+}
+
+func TestPlan_出力フォルダのgitのエラーはErrGitNotPlainでもある(t *testing.T) {
+	in := withOut()
+	in.OutGit = GitSymlink
+	if _, err := Plan(in); !errors.Is(err, ErrGitNotPlain) {
+		t.Errorf("error = %v, want ErrGitNotPlain としても見分けられる", err)
 	}
 }

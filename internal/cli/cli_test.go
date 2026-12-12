@@ -3,6 +3,8 @@ package cli
 // テストリスト（moatly のコマンドの形。起動そのものは差し替える）
 //   [x] 引数なしなら、初期値のエージェントで起動する
 //   [x] --rw・-p（複数）を受け取る
+//   [x] --out <フォルダ> を受け取る。--rw と一緒にも使える
+//   [x] --help に --out の例が出る
 //   [x] --force は無い（help に出ず、渡すと知らないフラグのエラー。2026-12-06 ユーザーが決めた）
 //   [x] moatly <エージェント> [引数...]。エージェントの名前のあとのフラグはエージェントに渡す
 //   [x] --shell でシェル、--shell -c '<cmd>' で 1 回だけ実行
@@ -190,5 +192,23 @@ func TestNewCommand_helpに絶対の約束の言い方が無い(t *testing.T) {
 		if strings.Contains(strings.ToLower(out), w) {
 			t.Errorf("help に %q がある:\n%s", w, out)
 		}
+	}
+}
+
+func TestNewCommand_outを受け取りrwと一緒にも使える(t *testing.T) {
+	got, _, err := parse(t, "--out", "/Users/alice/cases/12345-notes")
+	if want := (launch.Options{Out: "/Users/alice/cases/12345-notes"}); err != nil || !reflect.DeepEqual(got, want) {
+		t.Errorf("Options = %+v, %v, want %+v", got, err, want)
+	}
+	got, _, err = parse(t, "--rw", "--out", "../notes", "goose")
+	if want := (launch.Options{RW: true, Out: "../notes", Agent: "goose", AgentArgs: []string{}}); err != nil || !reflect.DeepEqual(got, want) {
+		t.Errorf("Options = %+v, %v, want %+v", got, err, want)
+	}
+}
+
+func TestNewCommand_helpにoutの例が出る(t *testing.T) {
+	_, out, err := parse(t, "--help")
+	if err != nil || !strings.Contains(out, "--out") || !strings.Contains(out, "/out") {
+		t.Errorf("help = %q, %v, want --out と /out の説明", out, err)
 	}
 }

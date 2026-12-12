@@ -82,6 +82,9 @@ func setupScript(e *testscript.Env) error {
 	e.Setenv("MOATLY_CONFIG", filepath.Join(e.WorkDir, "config", "config.yaml"))
 	data := filepath.Join(e.WorkDir, "data")
 	e.Setenv("XDG_DATA_HOME", data)
+	// このマシンの LLM で起動するときのモデル。txtar で別の LLM に向けたあとは $LLM_MODEL に戻す
+	e.Setenv("LLM_MODEL", llmModel)
+	e.Setenv("MOATLY_LLM_MODEL", llmModel)
 	e.Values[batchKey{}] = &Batch{}
 
 	// workdir.txtar: API キー（受けた Authorization を記録する偽物の LLM を 11998 で動かす）

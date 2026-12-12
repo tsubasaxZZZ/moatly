@@ -31,6 +31,7 @@ make help                # all targets
 - `make check` needs no container runtime. CI runs it on Ubuntu and macOS for every pull request.
 - The integration tests build the real sandbox and check what the agent can and cannot reach. They use a temporary settings file and data folder, so your own settings are not touched, but they do run `moatly down`: stop your own moatly sessions first. See the Development section of the [README](README.md#development) for details.
 - The integration tests run with `go test -v`, so each section and check shows how long it took. Checks that start moatly are testscript files (`tests/integration/testdata/*.txtar`); checks that follow containers and networks across several agents are Go tests (`net_test.go`).
+- The integration tests start moatly with the LLM on `127.0.0.1:11434` (Ollama) and the default model, `qwen3-coder:30b`. If your Ollama does not have it, set `MOATLY_TEST_LLM_MODEL` to a model it has, such as `MOATLY_TEST_LLM_MODEL=deepseek-r1:8b make integration`. The model is listed but never run, so a small one is enough.
 - Images are reused between runs (they are keyed by a hash of the profile, including the path of its Containerfile). To check from a fresh build, run `moatly down --images` first.
 
 ### Integration tests in CI

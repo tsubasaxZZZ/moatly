@@ -56,7 +56,14 @@ func (b *bgAgent) alive() bool {
 }
 
 func (n *netTest) env(extra ...string) []string {
-	e := append(os.Environ(), "MOATLY_CONFIG="+filepath.Join(n.config, "config.yaml"), "XDG_DATA_HOME="+n.dataHome)
+	// 手元のシェルの MOATLY_LLM_* は持ち込まない（中継の hash がずれる）。モデルはテストのものを明示する
+	var e []string
+	for _, kv := range os.Environ() {
+		if !strings.HasPrefix(kv, "MOATLY_LLM_") {
+			e = append(e, kv)
+		}
+	}
+	e = append(e, "MOATLY_LLM_MODEL="+llmModel, "MOATLY_CONFIG="+filepath.Join(n.config, "config.yaml"), "XDG_DATA_HOME="+n.dataHome)
 	e = append(e, n.llmEnv...)
 	return append(e, extra...)
 }
@@ -185,7 +192,7 @@ func testNet(t *testing.T) {
 	// 名前と書き方が違っても宛先は同じ
 	must(os.WriteFile(filepath.Join(n.config, "profiles", "docs2.yaml"), []byte("egress:\n  - DOCS.redhat.com:443\n"), 0o644))
 
-	rh := relayHash("11434", "qwen3-coder:30b") // 初期値の LLM（このマシンの Ollama）
+	rh := relayHash("11434", llmModel) // このマシンの Ollama（モデルは MOATLY_TEST_LLM_MODEL）
 	relay, back, sockvol := "moatly-llm-"+rh, "moatly-llmup-"+rh, "moatly-llmsock-"+rh
 	ha := setHash("", rh)                    // A: プロファイルなし
 	hb := setHash("docs.redhat.com:443", rh) // B: docs

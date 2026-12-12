@@ -22,7 +22,7 @@ moatly runs the agent (goose by default) in a container. The container talks to 
 It limits the agent in both directions:
 
 - **Data goes out only through the ways out you allow.** The agent sits on a network with no route out. It reaches only the LLM relay and, if you enable a profile, an allow-listed proxy. Anything the agent can read can reach those, so the data stays with you and them only if you trust the LLM and every destination you allow.
-- **The agent touches only the current folder.** It sees the current folder, read-only by default, and no other folder of yours. It runs without root, without capabilities, on a read-only image, and API keys are not put in its container. If you keep the folder read-only, the agent cannot change your files; with `--rw` it can change files that later run on your machine. `.git` stays read-only even with `--rw`.
+- **The agent touches only the current folder.** It sees the current folder, read-only by default, and no other folder of yours. It runs without root, without capabilities, on a read-only image, and API keys are not put in its container. If you keep the folder read-only, the agent cannot change your files; with `--rw` it can change files that later run on your machine. `.git` stays read-only even with `--rw`. To keep the agent's results without making your data writable, give it a folder just for them with `--out`.
 
 See [What moatly does not protect against](#what-moatly-does-not-protect-against) before you rely on it.
 
@@ -34,6 +34,7 @@ moatly assumes that the agent can be driven by instructions hidden in the data i
 
 ```
   current folder ---> /work (read-only; --rw to write)
+  --out folder   ---> /out  (writable; only with --out)
                         |
  +----------------------v-------------------------------------------+
  | moatly-internal-<hash>         (no route out, no external DNS)  |
@@ -79,6 +80,7 @@ moatly creates the networks and the relay containers when an agent starts, and r
 | From inside the moatly | Result |
 |---|---|
 | The current folder at `/work` | ✅ read. Write only with `--rw`; `.git` stays read-only |
+| The folder given with `--out`, at `/out` | ✅ read and write. `.git` stays read-only. It must already exist and be outside the current folder |
 | The parent folder, or any other folder | ❌ not mounted |
 | Your home folder or `/` as the work folder | ❌ moatly refuses to start. Run it in a project folder |
 | LLM via `moatly-llm`: `/v1/models`, `/v1/chat/completions` (and for Ollama: `/api/version`, `/api/tags`, `/api/show`, `/api/chat`) | ✅ |
@@ -186,6 +188,7 @@ Run moatly in the folder you want the agent to look at:
 cd ~/cases/1234
 moatly                         # start the default agent (goose); /work is read-only
 moatly --rw                    # let the agent write to this folder (.git stays read-only)
+moatly --out ~/cases/1234-notes  # keep /work read-only; let the agent write its results to /out (the folder must exist)
 moatly -p docs                 # also use the "docs" profile: its destinations and tools (-p can be repeated)
 moatly goose --resume          # pass arguments to the agent (runs: goose session --resume)
 moatly --shell                 # open a shell inside the moatly (for checking and debugging)
@@ -547,7 +550,8 @@ The command runs in the moatly agent image, so the program must be in that image
 - **Other sites behind an allowed destination.** The proxy checks only the name the agent asks for (`host:443`) and does not look inside the encrypted connection. Other sites served from the same addresses, such as sites behind the same CDN, can be reached through a connection to an allowed name.
 - **Files changed with `--rw`.** With `--rw`, moatly mounts the `.git` at the top of the work folder read-only on top of `/work` (a folder, or the `.git` file of a git worktree), because changes to `.git/hooks` and `.git/config` do not show in `git diff` and run as soon as you type `git status` or `git commit` on your machine. The agent therefore cannot commit; do that yourself after review. If `.git` is a symbolic link, moatly does not start with `--rw`.
   The agent can still change everything else in the work folder: source code, build scripts, `Makefile`, `.envrc`, the scripts in `package.json`, `.vscode/tasks.json` and so on. These show in `git diff`, but they run on your machine, outside the sandbox, when you later build, test or open the folder there. moatly also does not protect a `.git` further down in the work folder (a nested repository) or a `.git` the agent creates; the `git status` of your repository shows them as untracked folders.
-  `--rw` is safest in an empty folder for results, or in a copy of a folder. If you use it in a git repository, review `git diff` and `git status` as you would review someone else's code, before you use the result.
+  To keep results, use `--out` with a folder just for them instead of `--rw`: the data stays read-only. Otherwise `--rw` is safest in a copy of a folder. If you use it in a git repository, review `git diff` and `git status` as you would review someone else's code, before you use the result.
+- **Files written to the `--out` folder.** The agent can write anything there, including scripts and documents with links. They run on your machine only if you run or open them, so treat them as you would files from someone else. The agent can also read and change what is already in the folder, so give it a folder just for the results.
 - **Copies in the conversation history.** The session folder (`~/.local/share/moatly/sessions/<folder name>-<id>/`) keeps copies of what the agent read. moatly does not remove it, not even with `moatly down`. Delete it yourself when you no longer need it.
 - **Profiles at build time.** `tools`, `packages` and `containerfile` run when moatly builds the agent image, outside the sandbox and with network access. Enable only profiles you trust as much as a program you install.
 - **Holes in the container runtime, the kernel or the VM.** A vulnerability in Podman, Docker, the Linux kernel or the VM they run in can break the sandbox. On macOS with a rootful Podman machine, the agent can also reach services inside the VM (see [Known limits](#security-model-and-known-limits)).
@@ -583,7 +587,7 @@ make help     # list all targets
 
 `make check` needs no container runtime; CI runs it on Ubuntu and macOS for every pull request. CI also runs the integration tests below with Podman in a Fedora 45 VM on Linux. It cannot run them on macOS, so run them on your Mac when you change the sandbox. See [CONTRIBUTING.md](CONTRIBUTING.md) for how to send a change.
 
-The integration tests run the real sandbox with Podman, or with Docker when `MOATLY_RUNTIME=docker` is set. They use a temporary settings file (`MOATLY_CONFIG`) and data folder (`XDG_DATA_HOME`), so your own settings are not touched. The tests are in `tests/integration/`: Go tests, and [testscript](https://pkg.go.dev/github.com/rogpeppe/go-internal/testscript) files in `tests/integration/testdata/`. They build moatly themselves. The network test expects Ollama on `127.0.0.1:11434`; on a machine without Ollama, see the stand-in in `tests/fake-ollama.conf`.
+The integration tests run the real sandbox with Podman, or with Docker when `MOATLY_RUNTIME=docker` is set. They use a temporary settings file (`MOATLY_CONFIG`) and data folder (`XDG_DATA_HOME`), so your own settings are not touched. The tests are in `tests/integration/`: Go tests, and [testscript](https://pkg.go.dev/github.com/rogpeppe/go-internal/testscript) files in `tests/integration/testdata/`. They build moatly themselves. The network and work folder tests expect Ollama on `127.0.0.1:11434` with the default model (`qwen3-coder:30b`); to use another model you already have, set `MOATLY_TEST_LLM_MODEL` (such as `MOATLY_TEST_LLM_MODEL=deepseek-r1:8b make test-workdir`). The tests check that the model is listed but never run it (no chat requests reach it), so a small model is enough. On a machine without Ollama, see the stand-in in `tests/fake-ollama.conf`. The tests ignore `MOATLY_LLM_URL` and `MOATLY_LLM_MODEL` from your shell.
 
 ```sh
 make integration   # all of the ones below

@@ -6,6 +6,11 @@ package launch
 //   [x] 作業フォルダはシンボリックリンクを解決した実体のパスでマウントする
 //   [x] --rw で作業フォルダの直下に .git（フォルダ・ファイル）があれば、/work/.git に読み取り専用で重ねる
 //   [x] --rw で .git がシンボリックリンクなら、理由と直し方を示して止め、エージェントを起動しない
+//   [x] --out なら、そのフォルダ（実体のパス）を /out に書き込める形でマウントする。相対パスは作業フォルダから
+//   [x] --out のフォルダが無ければ、mkdir の案内付きで止める（作らない）。フォルダでなければ止める
+//   [x] --out が作業フォルダと重なれば、理由と直し方を示して止める
+//   [x] --out がホームなど広すぎる・moatly の置き場所と重なれば止める（リンクから入っても）
+//   [x] --out の直下に .git があれば /out/.git に読み取り専用で重ねる。シンボリックリンクなら --out 向けの案内で止める
 //   [x] ホームで起動したら、常に止める。案内は「プロジェクトのフォルダで動かす」だけで --force は出さない（設定・データの置き場所をホームの外に置いたときも）
 //   [x] 作業フォルダが設定の置き場所（~/.config/moatly・XDG_CONFIG_HOME・MOATLY_CONFIG のフォルダ）やデータの置き場所（~/.local/share/moatly・XDG_DATA_HOME）と同じ・中・親なら止める。リンクから入っても、置き場所がリンクの先でも
 //   [x] ホームを指すシンボリックリンクのフォルダでも止める
@@ -576,7 +581,8 @@ func TestRun_ca_fileならCAのフォルダを後ろの中継にだけマウン�
 	}
 	set := SetHash(nil, relay.Hash())
 	for _, a := range append(append(args, h.serviceRun(ProxyContainer(set))...), h.serviceRun(RelayContainer(relay.Hash()))...) {
-		if strings.Contains(a, "moatly-ca") || strings.Contains(a, "llm-ca") || strings.Contains(a, "corp-ca.pem") || strings.Contains(a, "LLM_CA_FILE") {
+		// コンテナの名前（moatly-llm-<hash>）は hash が ca で始まることがあるので、名前に紛れない形（パスと変数名）で探す
+		if strings.Contains(a, "/run/moatly-ca") || strings.Contains(a, "/llm-ca/") || strings.Contains(a, "corp-ca.pem") || strings.Contains(a, "LLM_CA_FILE") {
 			t.Errorf("エージェント・proxy・前の中継に CA が渡った: %q", a)
 		}
 	}
@@ -609,5 +615,149 @@ func TestInsecureWarning_2行目は経路に割り込める相手が受け取れ
 		"Whoever can get onto the path to that server (with a spoofed DNS answer, or a machine in the middle) receives what the agent sends and the API key."
 	if got != want {
 		t.Errorf("InsecureWarning() =\n%s\nwant\n%s", got, want)
+	}
+}
+
+// mkOut は、ホームの下に出力用のフォルダを作って、そのパスを返す。
+func (h *testHost) mkOut(name string) string {
+	h.t.Helper()
+	p := filepath.Join(h.home, "notes", name)
+	if err := os.MkdirAll(p, 0o700); err != nil {
+		h.t.Fatal(err)
+	}
+	return p
+}
+
+func TestRun_outならそのフォルダをoutに書き込める形でマウントする(t *testing.T) {
+	h := newTestHost(t)
+	out := h.mkOut("12345")
+	args := h.mustRun(Options{Out: out})
+	if !hasArgPair(args, "--mount", "type=bind,src="+out+",dst=/out") {
+		t.Errorf("exec = %q, want /out の書けるマウント", args)
+	}
+	if !hasArgPair(args, "--mount", "type=bind,src="+h.work+",dst=/work,readonly") {
+		t.Errorf("exec = %q, want /work は読み取り専用のまま", args)
+	}
+}
+
+func TestRun_outの相対パスは作業フォルダから解決しリンクは実体のパスにする(t *testing.T) {
+	h := newTestHost(t)
+	out := h.mkOut("12345")
+	link := filepath.Join(h.home, "cases", "notes-link")
+	if err := os.Symlink(out, link); err != nil {
+		t.Fatal(err)
+	}
+	// 作業フォルダは <home>/cases/case1
+	args := h.mustRun(Options{Out: "../notes-link"})
+	if !hasArgPair(args, "--mount", "type=bind,src="+out+",dst=/out") {
+		t.Errorf("exec = %q, want 実体のパス %s を /out に", args, out)
+	}
+}
+
+func TestRun_outのフォルダが無ければmkdirの案内付きで止まり作らない(t *testing.T) {
+	h := newTestHost(t)
+	out := filepath.Join(h.home, "notes", "missing")
+	err := h.run(Options{Out: out})
+	if err == nil || !strings.Contains(err.Error(), "mkdir") {
+		t.Errorf("Run() error = %v, want mkdir の案内", err)
+	}
+	if _, serr := os.Stat(out); !errors.Is(serr, os.ErrNotExist) {
+		t.Errorf("出力用のフォルダを作った (stat error = %v)", serr)
+	}
+	if h.execArgs != nil {
+		t.Error("止まらずに exec した")
+	}
+}
+
+func TestRun_outがフォルダでなければ止まる(t *testing.T) {
+	h := newTestHost(t)
+	f := filepath.Join(h.home, "notes.txt")
+	if err := os.WriteFile(f, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.run(Options{Out: f}); err == nil || !strings.Contains(err.Error(), "not a folder") {
+		t.Errorf("Run() error = %v, want フォルダでないエラー", err)
+	}
+	if h.execArgs != nil {
+		t.Error("止まらずに exec した")
+	}
+}
+
+func TestRun_outが作業フォルダと重なれば理由と直し方を示して止まる(t *testing.T) {
+	h := newTestHost(t)
+	inside := filepath.Join(h.work, "notes")
+	if err := os.Mkdir(inside, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for _, out := range []string{h.work, inside, filepath.Dir(h.work)} {
+		err := h.run(Options{Out: out})
+		if !errors.Is(err, sandbox.ErrOutDirOverlapsWork) || !strings.Contains(err.Error(), "outside the current folder") {
+			t.Errorf("out %s: Run() error = %v, want 作業フォルダの外を使う案内", out, err)
+		}
+		if h.execArgs != nil {
+			t.Errorf("out %s: 止まらずに exec した", out)
+		}
+	}
+}
+
+func TestRun_outが広すぎるかmoatlyの置き場所と重なれば止まる(t *testing.T) {
+	h := newTestHost(t)
+	h.writeConfig("")
+	// ホームは既定の置き場所（~/.config/moatly など）を含み、先にそちらで止まる。広すぎる場合は置き場所をホームの外に置いて確かめる
+	outside := filepath.Dir(h.home)
+	homeLink := filepath.Join(h.home, "cases", "home-link")
+	if err := os.Symlink(h.home, homeLink); err != nil {
+		t.Fatal(err)
+	}
+	cases := map[string]error{
+		h.home:   sandbox.ErrOutDirTooBroad,
+		homeLink: sandbox.ErrOutDirTooBroad,
+		filepath.Join(h.home, ".config", "moatly"): sandbox.ErrOutDirHoldsMoatly,
+	}
+	for out, want := range cases {
+		if want == sandbox.ErrOutDirTooBroad {
+			h.env["XDG_CONFIG_HOME"] = filepath.Join(outside, "xdg-config")
+			h.env["XDG_DATA_HOME"] = filepath.Join(outside, "xdg-data")
+		} else {
+			delete(h.env, "XDG_CONFIG_HOME")
+			delete(h.env, "XDG_DATA_HOME")
+		}
+		err := h.run(Options{Out: out})
+		if !errors.Is(err, want) {
+			t.Errorf("out %s: Run() error = %v, want %v", out, err, want)
+		}
+		if h.execArgs != nil {
+			t.Errorf("out %s: 止まらずに exec した", out)
+		}
+	}
+}
+
+func TestRun_outにgitがあれば読み取り専用で重ねる(t *testing.T) {
+	h := newTestHost(t)
+	out := h.mkOut("repo")
+	if err := os.Mkdir(filepath.Join(out, ".git"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	args := h.mustRun(Options{Out: out})
+	if !hasArgPair(args, "--mount", "type=bind,src="+filepath.Join(out, ".git")+",dst=/out/.git,readonly") {
+		t.Errorf("exec = %q, want /out/.git の読み取り専用のマウント", args)
+	}
+}
+
+func TestRun_outのgitがシンボリックリンクならout向けの案内で止まる(t *testing.T) {
+	h := newTestHost(t)
+	out := h.mkOut("repo")
+	if err := os.Symlink(filepath.Join(h.home, "elsewhere"), filepath.Join(out, ".git")); err != nil {
+		t.Fatal(err)
+	}
+	err := h.run(Options{Out: out})
+	if !errors.Is(err, sandbox.ErrOutGitNotPlain) {
+		t.Fatalf("Run() error = %v, want ErrOutGitNotPlain", err)
+	}
+	if !strings.Contains(err.Error(), "symbolic link") || !strings.Contains(err.Error(), "another --out folder") || strings.Contains(err.Error(), "without --rw") {
+		t.Errorf("error = %q, want --out 向けの案内（--rw の案内ではなく）", err)
+	}
+	if h.execArgs != nil {
+		t.Error("止まらずに exec した")
 	}
 }

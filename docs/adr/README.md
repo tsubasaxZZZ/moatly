@@ -38,6 +38,7 @@ This folder records the design decisions behind moatly: what was decided, why, a
 | 0030 | [MCP servers that use OAuth: a person signs in on the host, and moatly on the host renews the token](0030-mcp-oauth-sign-in-on-the-host.md) | Accepted |
 | 0031 | [With `--rw`, `.git` stays read-only; other files that run later are documented](0031-git-read-only-with-rw.md) | Accepted |
 | 0032 | [TLS for an LLM with a private CA or a self-signed certificate](0032-llm-tls-private-ca-or-self-signed.md) | Accepted |
+| 0033 | [`--out`: a writable folder for results, with the work folder kept read-only](0033-out-folder-for-results.md) | Accepted |
 
 ## Adding an ADR
 

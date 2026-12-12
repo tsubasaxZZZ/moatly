@@ -16,7 +16,7 @@ So moatly does not rely on the agent behaving well. It relies on what the agent 
 | Goal | What it means |
 |---|---|
 | Data goes out only through the ways out the user allows | The agent has no route out. It reaches only the LLM relay and, if the user enables a profile, an allow-listed proxy. What the agent sends there is not inspected, so the user decides which of them to trust with the data. |
-| The agent touches only the work folder | The agent sees only the current folder, read-only by default. It runs without root, without capabilities, on a read-only image. With `--rw` it can change files that later run on the host, such as a `Makefile`; `.git` stays read-only. |
+| The agent touches only the work folder | The agent sees only the current folder, read-only by default. It runs without root, without capabilities, on a read-only image. With `--rw` it can change files that later run on the host, such as a `Makefile`; `.git` stays read-only. With `--out <folder>` it can write to that folder at `/out` while `/work` stays read-only. |
 | Secrets are kept out of the agent's container | API keys are not put in the agent's container, as a variable or as a file. Only the relay that needs a key holds it. |
 
 Design rules that follow from this:
@@ -47,6 +47,7 @@ alias `moatly-llm` on that network always means that relay.
 
 ```
   current folder ---> /work (read-only; --rw to write)
+  --out folder   ---> /out  (writable; only with --out)
                         |
  +----------------------v-------------------------------------------+
  | moatly-internal-<hash A>  (no route out, no external DNS)       |
@@ -195,6 +196,7 @@ No container gets a capability back. Both LLM relays run as root inside their co
 
 - **The current folder is mounted at `/work`, read-only by default.** `--rw` (or `workdir: rw` in the settings file) makes it writable.
 - **With `--rw`, the `.git` at the top of the work folder is mounted read-only on top of `/work/.git`** (a folder, or the `gitdir:` file of a git worktree), after the `/work` mount. Changes to `.git/hooks` and `.git/config` do not show in `git diff` and run on the host as soon as the person types `git status`. If `.git` is a symbolic link, moatly does not start with `--rw`. A `.git` further down, or one the agent creates, is not covered (see [0031](adr/0031-git-read-only-with-rw.md)).
+- **`--out <folder>` mounts that folder writable at `/out`**, so the agent can keep its results while `/work` stays read-only ([0033](adr/0033-out-folder-for-results.md)). The folder must already exist (moatly does not create it), is resolved through symbolic links, and is refused for the same reasons as the work folder (the home folder, `/`, above the home folder, moatly's own folders). It must not be, be inside or contain the work folder, which would make the data writable. A `.git` at its top is mounted read-only on top of `/out/.git`, as with `--rw`. It is a command-line flag only.
 - **moatly refuses to start in your home folder, in `/`, or in any folder above your home.** Mounting those would show `~/.ssh` and other secrets to the agent. There is no option to override this; run moatly in a project folder.
 - **moatly refuses a work folder that is, is inside, or contains its own folders:** the settings folder (`~/.config/moatly`, or the folder of `XDG_CONFIG_HOME` or `MOATLY_CONFIG`) and the data folder (`~/.local/share/moatly`, or under `XDG_DATA_HOME`). The agent could read the API key there, and with `--rw` rewrite the settings to widen the next run. Both are compared by their real paths.
 - **Paths are resolved through symbolic links before planning**, so a link cannot point the mount at a broader or different folder.
@@ -230,7 +232,7 @@ Settings come from `~/.config/moatly/config.yaml` (or `$XDG_CONFIG_HOME/moatly/`
 | Source | Can widen the sandbox? |
 |---|---|
 | `~/.config/moatly/config.yaml` (`profiles`, `workdir`, `llm.remote_approved`, `llm.ca_file`, `llm.insecure_skip_verify`, `mcp`) | Yes. This is the user's own file. `moatly mcp add` writes `mcp` only from a terminal. |
-| `-p <profile>` and `--rw` on the command line | Yes. The user typed them. |
+| `-p <profile>`, `--rw` and `--out` on the command line | Yes. The user typed them. |
 | Profiles in `~/.config/moatly/profiles/` | Only when enabled by one of the two above. |
 | Environment variables that set a value | No. `MOATLY_LLM_URL`, `MOATLY_LLM_MODEL`, `MOATLY_LLM_CONTEXT`, `MOATLY_RUNTIME` and `MOATLY_AGENT` override one setting each, and none of them is a field that widens the sandbox. Those fields can be changed only in the settings file. |
 | Environment variables that choose where files are | Yes, indirectly. `MOATLY_CONFIG`, `XDG_CONFIG_HOME` and `XDG_DATA_HOME` do not set anything themselves, but they choose which settings file is read (and with it the `profiles/` and `agents/` folders next to it) and which data folder holds the history, the leases and the API key. Whoever can set them can point moatly at a settings file that widens the sandbox. See below. |
@@ -282,7 +284,7 @@ A definition has only `name`, `command`, `config` (a path and a template), `env`
 
 - **A definition cannot widen the sandbox.** It has no fields for networks, permissions or mounts, and unknown fields are refused at any depth. That is also why a user definition may safely replace a built-in one.
 - **`config.path` and every `state` folder must be clean absolute paths under `/home/agent/`.**
-- **`state` folders are the only writable places besides `/work` (with `--rw`) and `/tmp`.** They are mounted from the per-folder session directory.
+- **`state` folders are the only writable places besides `/work` (with `--rw`), `/out` (with `--out`) and `/tmp`.** They are mounted from the per-folder session directory.
 - **Templates get only the values the agent needs:** the mode (`ollama` or `openai`), the relay's URL, the model and the context length. They never get secrets.
 - **An `env` variable whose template result is empty is not passed.** This lets a definition set a variable only in one mode.
 - **Arguments after the agent name are appended to the definition's command.** `moatly goose --resume` runs `goose session --resume`. Flags for moatly go before the agent name.

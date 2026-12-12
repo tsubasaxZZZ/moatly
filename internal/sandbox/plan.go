@@ -26,6 +26,20 @@ var ErrWorkDirHoldsMoatly = errors.New("work dir overlaps an moatly folder")
 // 何を指すか分からず、読み取り専用で重ねても守れるとは限らない。
 var ErrGitNotPlain = errors.New(".git is neither a folder nor a file")
 
+// ErrOutDirOverlapsWork は、出力用のフォルダが作業フォルダと同じか、中か、親のときのエラー。
+// 作業フォルダを含むと、読み取り専用にしたはずのデータまで書けてしまう。
+var ErrOutDirOverlapsWork = errors.New("out dir overlaps the work dir")
+
+// ErrOutDirTooBroad は、出力用のフォルダがホームのフォルダや / のように広すぎるときのエラー。
+var ErrOutDirTooBroad = errors.New("out dir is too broad")
+
+// ErrOutDirHoldsMoatly は、出力用のフォルダが moatly の設定・データの置き場所と重なるときのエラー。
+var ErrOutDirHoldsMoatly = errors.New("out dir overlaps an moatly folder")
+
+// ErrOutGitNotPlain は、出力用のフォルダの直下の .git がフォルダでもファイルでもないときのエラー（ErrGitNotPlain でもある）。
+// 作業フォルダの .git と分けるのは、直し方の案内が違うため。
+var ErrOutGitNotPlain = fmt.Errorf("out dir: %w", ErrGitNotPlain)
+
 // Input は計画を立てるための入力。
 type Input struct {
 	WorkDir string // moatly を実行したフォルダ
@@ -37,6 +51,10 @@ type Input struct {
 	Protected []string
 	// Git は、作業フォルダの直下の .git が何か（呼ぶ側が os.Lstat で調べる。計画はファイルシステムに触らない）
 	Git GitEntry
+	// OutDir は、エージェントが書ける出力用のフォルダ（--out。実体のパス）。空なら無し
+	OutDir string
+	// OutGit は、出力用のフォルダの直下の .git が何か（Git と同じく呼ぶ側が調べる）
+	OutGit GitEntry
 }
 
 // GitEntry は、作業フォルダの直下の .git の種類。
@@ -94,12 +112,18 @@ func Plan(in Input) (Spec, error) {
 	if in.RW {
 		// .git のフックや設定は git diff に出ず、あとで人が手元で git を打つだけで柵の外で動く。
 		// /work は書けるまま、.git だけを読み取り専用で重ねる（/work のあとに置かないと隠れる）
-		switch in.Git {
-		case GitDir, GitFile:
-			mounts = append(mounts, Mount{Source: filepath.Join(in.WorkDir, ".git"), Target: "/work/.git", ReadOnly: true})
-		case GitSymlink, GitOther:
-			return Spec{}, fmt.Errorf("%w: %s", ErrGitNotPlain, filepath.Join(in.WorkDir, ".git"))
+		m, err := gitMount(in.WorkDir, "/work", in.Git, ErrGitNotPlain)
+		if err != nil {
+			return Spec{}, err
 		}
+		mounts = append(mounts, m...)
+	}
+	if in.OutDir != "" {
+		out, err := outMounts(in)
+		if err != nil {
+			return Spec{}, err
+		}
+		mounts = append(mounts, out...)
 	}
 	return Spec{
 		Mounts:              mounts,
@@ -109,6 +133,41 @@ func Plan(in Input) (Spec, error) {
 		NoNewPrivileges:     true,
 		ReadOnlyRoot:        true,
 	}, nil
+}
+
+// outMounts は、出力用のフォルダ（--out）を /out に書き込める形で見せるマウントを返す。
+// 見せてよいフォルダかは作業フォルダと同じ基準で決め、作業フォルダとは重ねない（重なると作業フォルダまで書ける）。
+func outMounts(in Input) ([]Mount, error) {
+	out := filepath.Clean(in.OutDir)
+	for _, p := range in.Protected {
+		if overlaps(out, filepath.Clean(p)) {
+			return nil, fmt.Errorf("%w: %s holds or is inside %s", ErrOutDirHoldsMoatly, in.OutDir, p)
+		}
+	}
+	if tooBroad(out, in.Home) {
+		return nil, fmt.Errorf("%w: %s", ErrOutDirTooBroad, in.OutDir)
+	}
+	if overlaps(out, filepath.Clean(in.WorkDir)) {
+		return nil, fmt.Errorf("%w: %s and %s", ErrOutDirOverlapsWork, in.OutDir, in.WorkDir)
+	}
+	// 出力用のフォルダも書けるので、直下の .git は --rw の /work と同じく読み取り専用で重ねる
+	g, err := gitMount(in.OutDir, "/out", in.OutGit, ErrOutGitNotPlain)
+	if err != nil {
+		return nil, err
+	}
+	return append([]Mount{{Source: in.OutDir, Target: "/out"}}, g...), nil
+}
+
+// gitMount は、書けるフォルダ dir（コンテナの中では target）の直下の .git を読み取り専用で重ねるマウントを返す。
+// .git がフォルダでもファイルでもなければ、何を指すか分からないので notPlain で止める。
+func gitMount(dir, target string, kind GitEntry, notPlain error) ([]Mount, error) {
+	switch kind {
+	case GitDir, GitFile:
+		return []Mount{{Source: filepath.Join(dir, ".git"), Target: target + "/.git", ReadOnly: true}}, nil
+	case GitSymlink, GitOther:
+		return nil, fmt.Errorf("%w: %s", notPlain, filepath.Join(dir, ".git"))
+	}
+	return nil, nil
 }
 
 // tooBroad は、dir がホームのフォルダそのもの、またはホームを含む上のフォルダ（/ も含む）か。

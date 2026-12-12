@@ -12,12 +12,14 @@ import (
 const long = `moatly runs an AI agent in a container with no route out: the only ways out are the LLM and the destinations you allow.
 
 The current folder is shown to the agent at /work (read-only unless --rw).
+With --out <folder>, the agent can also write to that folder at /out.
 The agent cannot reach the internet: only the destinations of the enabled
 profiles (-p, or "profiles" in ~/.config/moatly/config.yaml) go through the proxy.
 API keys stay outside the agent's container.`
 
 const examples = `  moatly                       start the default agent (goose) in this folder
   moatly --rw                  let the agent write to this folder
+  moatly --out ../1-notes      let the agent write its results to /out only
   moatly -p docs               also allow the destinations of the "docs" profile
   moatly goose --resume        pass arguments to the agent
   moatly --shell               open a shell inside the moatly
@@ -69,6 +71,7 @@ func NewCommand(run func(launch.Options) error, doctor func(jsonOut bool) error)
 	// エージェントの名前のあとのフラグは、moatly ではなくエージェントに渡す
 	f.SetInterspersed(false)
 	f.BoolVar(&o.RW, "rw", false, "let the agent write to the current folder (read-only by default)")
+	f.StringVar(&o.Out, "out", "", "let the agent write to this folder at /out (it must exist and be outside the current folder)")
 	f.StringArrayVarP(&o.Profiles, "profile", "p", nil, "enable a profile (can be repeated)")
 	f.BoolVar(&o.Shell, "shell", false, "open a shell inside the moatly instead of the agent")
 	f.StringVarP(&o.ShellCommand, "command", "c", "", "with --shell: run this command once and exit")

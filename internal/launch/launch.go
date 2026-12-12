@@ -29,6 +29,7 @@ type Options struct {
 	ShellCommand string   // Shell のとき、1 回だけ実行する命令（bash -c）
 	HasCommand   bool     // ShellCommand が指定された
 	RW           bool
+	Out          string // 出力用のフォルダ（--out）。空なら無し。相対パスは WorkDir から
 	Profiles     []string
 }
 
@@ -110,8 +111,16 @@ func Run(opts Options, h Host) error {
 	if err != nil {
 		return err
 	}
-	spec, err := sandbox.Plan(sandbox.Input{WorkDir: work, Home: home, RW: r.WorkdirRW, StateDir: stateDir, Protected: protected, Git: git})
+	out, outGit, err := outDir(opts.Out, work)
 	if err != nil {
+		return err
+	}
+	spec, err := sandbox.Plan(sandbox.Input{WorkDir: work, Home: home, RW: r.WorkdirRW, StateDir: stateDir, Protected: protected, Git: git,
+		OutDir: out, OutGit: outGit})
+	if err != nil {
+		if hint := outHint(err); hint != "" {
+			return fmt.Errorf("%w\n%s", err, hint)
+		}
 		if errors.Is(err, sandbox.ErrWorkDirHoldsMoatly) {
 			return fmt.Errorf("%w\nmoatly keeps its settings and secrets there; run it in a project folder outside them", err)
 		}
@@ -566,4 +575,51 @@ func gitEntry(work string) (sandbox.GitEntry, error) {
 	default:
 		return sandbox.GitOther, nil
 	}
+}
+
+// outDir は、--out のフォルダを実体の絶対パスにし、直下の .git が何かを調べる。空なら何もしない。
+// 相対パスは作業フォルダ（moatly を実行したフォルダ）から解決する。
+// 無いフォルダは作らない: 打ち間違えたときに、思わぬ場所にフォルダができないようにする。
+func outDir(out, work string) (string, sandbox.GitEntry, error) {
+	if out == "" {
+		return "", sandbox.GitNone, nil
+	}
+	if !filepath.IsAbs(out) {
+		out = filepath.Join(work, out)
+	}
+	real, err := filepath.EvalSymlinks(out)
+	if errors.Is(err, fs.ErrNotExist) {
+		return "", sandbox.GitNone, fmt.Errorf("--out folder %s does not exist; create it first (mkdir -p %s)", out, out)
+	}
+	if err != nil {
+		return "", sandbox.GitNone, err
+	}
+	fi, err := os.Stat(real)
+	if err != nil {
+		return "", sandbox.GitNone, err
+	}
+	if !fi.IsDir() {
+		return "", sandbox.GitNone, fmt.Errorf("--out %s is not a folder", out)
+	}
+	git, err := gitEntry(real)
+	if err != nil {
+		return "", sandbox.GitNone, err
+	}
+	return real, git, nil
+}
+
+// outHint は、--out のフォルダが使えないときの直し方を返す（--out のエラーでなければ空）。
+func outHint(err error) string {
+	switch {
+	case errors.Is(err, sandbox.ErrOutDirOverlapsWork):
+		return "the agent could write to the current folder through it; use a folder outside the current folder for --out"
+	case errors.Is(err, sandbox.ErrOutDirHoldsMoatly):
+		return "moatly keeps its settings and secrets there; use another --out folder outside them"
+	case errors.Is(err, sandbox.ErrOutDirTooBroad):
+		return "the agent would see and write everything in it; use a folder just for the results, such as ~/cases/<case>-notes"
+	case errors.Is(err, sandbox.ErrOutGitNotPlain):
+		return "moatly mounts .git read-only in the --out folder so the agent cannot change git hooks or settings, " +
+			"but a symbolic link (or another special file) could point anywhere; use another --out folder"
+	}
+	return ""
 }

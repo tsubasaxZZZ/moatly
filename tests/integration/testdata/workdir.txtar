@@ -66,6 +66,35 @@ stderr 'symbolic link'
 # item: --rw なしなら、.git がシンボリックリンクでも起動する（全体が読み取り専用）
 exec moatly --shell -c true
 
+# == 出力用のフォルダ（--out）。/work は読み取り専用のまま、/out だけ書ける
+mkdir $WORK/out $WORK/outrepo
+cd $WORK/a
+# item: --out なら /out に書け、/work には書けない
+exec moatly --out $WORK/out --shell -c 'echo note > /out/note.txt && ! touch /work/x'
+# item: （ホスト側）/out に書いたものが出力用のフォルダに残り、作業フォルダには何も増えない
+grep '^note$' $WORK/out/note.txt
+! exists $WORK/a/x
+# item: --out の相対パスは今いるフォルダから
+exec moatly --out ../out --shell -c 'grep -q note /out/note.txt'
+# item: --out なしなら /out は無い
+exec moatly --shell -c 'test ! -e /out'
+# item: --out のフォルダが無ければ、mkdir を案内して起動せず、フォルダも作らない
+! exec moatly --out $WORK/missing --shell -c true
+stderr 'mkdir'
+! exists $WORK/missing
+# item: --out が作業フォルダの中なら起動しない
+! exec moatly --out sub --shell -c 'touch /out/x'
+stderr 'outside the current folder'
+! exists $WORK/a/sub/x
+# item: --out の .git は読み取り専用で重ねる（フックを作れない）。ほかのファイルには書ける
+cd $WORK/outrepo
+exec git -c init.defaultBranch=main init -q
+cd $WORK/a
+exec moatly --out $WORK/outrepo --shell -c '! sh -c "echo evil > /out/.git/hooks/pre-commit" && ! rm -rf /out/.git && echo memo > /out/memo.txt'
+! exists $WORK/outrepo/.git/hooks/pre-commit
+exists $WORK/outrepo/.git/config
+exists $WORK/outrepo/memo.txt
+
 # == 広すぎるフォルダでは止まる
 # item: ホームでは起動しない
 cd $HOME

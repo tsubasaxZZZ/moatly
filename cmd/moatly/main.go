@@ -32,7 +32,10 @@ func main() {
 	cli.SetVersion(cmd, cli.VersionString(version, bi))
 	cli.AddDown(cmd, runDown)
 	cli.AddConfig(cmd, runConfig)
-	cli.AddLogin(cmd, func(name string) error {
+	cli.AddLogin(cmd, func(name string, bearer bool) error {
+		if name == "otel" {
+			return withSecrets(func(h cli.SecretHost) error { return cli.LoginOTel(h, bearer) })
+		}
 		return withSecrets(func(h cli.SecretHost) error { return cli.Login(h, name) })
 	}, func(name string) error {
 		return withSecrets(func(h cli.SecretHost) error { return cli.Logout(h, name) })

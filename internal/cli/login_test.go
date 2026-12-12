@@ -2,7 +2,7 @@ package cli
 
 // テストリスト（moatly login llm / moatly logout llm。API キーだけを扱う）
 //   [x] 標準入力が端末でなければ断る（error: ... の 2 行を Err に。キーを読まない・何も書かない）
-//   [x] login のあとの名前は llm だけ。ほかは unknown secret
+//   [x] login のあとの名前は llm と otel だけ。ほかは unknown secret
 //   [x] 隠した入力でキーを読み、<置き場所>/llm/key に 0600 で書く（フォルダは 0700）。案内の文はユーザーが見た形
 //   [x] 案内の 1 行目に、効いている llm.url を出す
 //   [x] 前後の空白・改行を取り除いて書く
@@ -90,11 +90,11 @@ func TestLogin_端末でなければ断る(t *testing.T) {
 	}
 }
 
-func TestLogin_名前はllmだけでほかはunknownsecret(t *testing.T) {
+func TestLogin_名前はllmとotelだけでほかはunknownsecret(t *testing.T) {
 	term := &fakeTerminal{tty: true, hidden: "sk-dummy-kb"}
 	h, _ := loginHost(t, term)
 	err := Login(h, "kb")
-	if err == nil || err.Error() != `unknown secret "kb" (available: llm)` {
+	if err == nil || err.Error() != `unknown secret "kb" (available: llm, otel)` {
 		t.Errorf("err = %v", err)
 	}
 	if term.readHidden {
@@ -348,10 +348,10 @@ func TestLogout_キーがなければそう言う(t *testing.T) {
 	}
 }
 
-func TestLogout_名前はllmだけ(t *testing.T) {
+func TestLogout_名前はllmとotelだけ(t *testing.T) {
 	h, _ := loginHost(t, &fakeTerminal{tty: false})
 	saved(t, h, "sk-dummy-logout")
-	if err := Logout(h, "kb"); err == nil || err.Error() != `unknown secret "kb" (available: llm)` {
+	if err := Logout(h, "kb"); err == nil || err.Error() != `unknown secret "kb" (available: llm, otel)` {
 		t.Errorf("err = %v", err)
 	}
 	if _, err := os.Lstat(keyFile(h)); err != nil {
@@ -366,7 +366,7 @@ func runSecretCmd(t *testing.T, args ...string) (login, logout string, err error
 		t.Fatalf("起動が呼ばれた: %q", args)
 		return nil
 	}, func(bool) error { return nil })
-	AddLogin(cmd, func(name string) error {
+	AddLogin(cmd, func(name string, _ bool) error {
 		login = name
 		return nil
 	}, func(name string) error {
@@ -431,7 +431,7 @@ func TestLogin_キーの入力でEOFなら保存しない(t *testing.T) {
 
 func TestLogin_helpにキーの置き場所llm_keyを出す(t *testing.T) {
 	cmd := NewCommand(func(launch.Options) error { return nil }, func(bool) error { return nil })
-	AddLogin(cmd, func(string) error { return nil }, func(string) error { return nil })
+	AddLogin(cmd, func(string, bool) error { return nil }, func(string) error { return nil })
 	var out strings.Builder
 	cmd.SetOut(&out)
 	cmd.SetErr(&out)

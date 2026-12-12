@@ -13,4 +13,5 @@ func TestIntegration(t *testing.T) {
 	t.Run("mcp", func(t *testing.T) { runScript(t, "mcp") })
 	t.Run("oauth", func(t *testing.T) { runScript(t, "oauth") })
 	t.Run("tls", func(t *testing.T) { runScript(t, "tls") })
+	t.Run("otel", func(t *testing.T) { runScript(t, "otel") })
 }

@@ -1,0 +1,113 @@
+# OpenTelemetry のテスト。偽物の OTLP の受け手（echo-otel）をこのマシンで動かし、moatly --shell -c で柵の中から確かめる。
+# 項目の印: 1 つずつの項目は「# item: <名前>」の行、束の項目は「batch add <名前>」の行。
+# 変数（OTEL_H・OTEL_NET・NOOTEL_NET・OTEL_AUTH・OTEL_B64・OTEL_BASIC）は scripts_test.go の setupScript が決める。
+
+exec echo-llm -addr 127.0.0.1:11988 &llm&
+exec echo-otel -addr 127.0.0.1:11987 -log $WORK/otel.log &otel&
+until 10 curl -s http://127.0.0.1:11988/api/version
+until 10 curl -s -o /dev/null -X POST http://127.0.0.1:11987/
+# 待つあいだの要求の記録は消す（あとで、柵の中からの要求だけを見る）
+rm $WORK/otel.log
+env MOATLY_LLM_URL=http://localhost:11988/v1 MOATLY_LLM_MODEL=echo-model:1b
+cd work
+
+# == otel を設定しないとき
+# item: otel を設定しなければ、OTel の中継は起動せず、エージェントに OTEL_ の環境変数も無い
+! exec moatly --shell -c 'sleep 120' &bg0&
+waitrunning $NOOTEL_NET
+rt ps -a --format '{{.Names}}'
+! stdout moatly-otel
+kill -INT bg0
+wait bg0
+exec moatly --shell -c 'env'
+! stdout '^OTEL_'
+
+# == 認証を置くのは、人が端末で行う
+# item: moatly login otel は端末でなければ断る（何も書かない）
+! exec moatly login otel
+stderr 'must be run by a person in a terminal'
+! exists $OTEL_AUTH
+# item: moatly login otel --bearer も端末でなければ断る
+! exec moatly login otel --bearer
+stderr 'must be run by a person in a terminal'
+
+# 人が設定ファイルに otel: を書き、moatly login otel で認証を置いたのと同じ状態
+cp $WORK/src/config.yaml $WORK/config/config.yaml
+exec sh -c 'd=$(dirname "$OTEL_AUTH") && mkdir -p "$d" && chmod 700 "$d" && printf "%s\n" "$OTEL_BASIC" > "$OTEL_AUTH" && chmod 600 "$OTEL_AUTH"'
+# item: moatly config に送り先と認証の有無が出る（中身は出ない）
+exec moatly config
+stdout '^  endpoint +http://localhost:11987/api/public/otel$'
+stdout '^  credentials +set$'
+! stdout $OTEL_B64
+
+# == 中継を通る道
+batch add 'エージェントに OTel の送り先として前の中継が渡る' ok 'test "$OTEL_EXPORTER_OTLP_ENDPOINT" = http://moatly-otel-'$OTEL_H':11434 && test "$OTEL_TRACES_EXPORTER" = otlp && test "$OTEL_METRICS_EXPORTER" = none'
+batch add 'POST /v1/traces は受け手に届く' ok 'curl -sf --max-time 15 -X POST -H "Content-Type: application/x-protobuf" -H "Authorization: Bearer agent-token" -H "X-Langfuse-Ingestion-Version: agent" --data-binary moatly-trace-body http://moatly-otel-'$OTEL_H':11434/v1/traces'
+batch add 'GET /v1/traces は中継で断られる' ng 'curl -sf --max-time 15 http://moatly-otel-'$OTEL_H':11434/v1/traces'
+batch add 'signals に無い /v1/metrics は中継で断られる' ng 'curl -sf --max-time 15 -X POST --data-binary x http://moatly-otel-'$OTEL_H':11434/v1/metrics'
+batch add 'ほかのパスは中継で断られる' ng 'curl -sf --max-time 15 -X POST --data-binary x http://moatly-otel-'$OTEL_H':11434/api/public/otel/v1/traces'
+batch add 'OTel の中継をプロキシにして外へは出られない（CONNECT）' ng 'curl -sf --max-time 15 --proxy http://moatly-otel-'$OTEL_H':11434 https://example.com'
+batch add 'OTel の後ろの中継には、内側のネットワークから届かない' ng 'curl -sf --max-time 5 -X POST --data-binary x http://moatly-otelup-'$OTEL_H':11434/v1/traces'
+batch add 'goose の trace が中継を通って送られる' ok 'sh /work/goose.sh'
+batch run
+# item: （ホスト側）受け手には、エージェントの本文に、login した Authorization と設定の headers が付いて届き、エージェントの Authorization は届かない
+exec grep -qxF 'POST /api/public/otel/v1/traces auth='$OTEL_BASIC' version=4 type=application/x-protobuf body=moatly-trace-body' $WORK/otel.log
+! exec grep -q agent-token $WORK/otel.log
+# item: （ホスト側）受け手には、POST の /api/public/otel/v1/traces しか届いていない
+exec sh -c '! grep -v "^POST /api/public/otel/v1/traces " "$WORK/otel.log"'
+# item: （ホスト側）goose の span（protobuf）が、認証付きで届いた
+exec grep -q '^POST /api/public/otel/v1/traces auth=Basic .* type=application/x-protobuf body=bytes:' $WORK/otel.log
+
+# == 認証はエージェントのコンテナに入らない
+# エージェントが終わると中継は片付くので、1 つ裏で動かしたまま確かめる（Ctrl-C で止めるので終了コードは 0 以外）
+! exec moatly --shell -c 'sleep 120' &bg&
+waitrunning $OTEL_NET
+capture AGENT_C rt ps --filter name=moatly-agent- --filter network=$OTEL_NET --format '{{.Names}}'
+# item: （ホスト側）認証のフォルダは、OTel の後ろの中継にだけマウントされる
+rt inspect -f '{{range .Mounts}}{{.Destination}} {{end}}' moatly-otelup-$OTEL_H
+stdout /run/secrets/otel
+# item: （ホスト側）OTel の前の中継には認証も送り先も無い
+rt inspect -f '{{range .Mounts}}{{.Destination}} {{end}}{{range .Config.Env}}{{.}} {{end}}' moatly-otel-$OTEL_H
+! stdout /run/secrets
+! stdout localhost:11987
+# item: （ホスト側）エージェントのコンテナには、認証のフォルダも送り先も無い
+rt inspect -f '{{range .Mounts}}{{.Source}} {{.Destination}} {{end}}{{range .Config.Env}}{{.}} {{end}}' $AGENT_C
+stdout moatly-otel-$OTEL_H
+! stdout 'otel/auth'
+! stdout /run/secrets
+! stdout 11987
+! stdout $OTEL_B64
+kill -INT bg
+wait bg
+# 起動に失敗しても ng になって通ってしまわないよう、柵の中で「無い」ことを確かめて ok を期待する
+batch add 'エージェントの環境変数に認証が無い' ok '! env | grep -q '$OTEL_B64
+batch add 'エージェントのファイルに認証が無い' ok '! grep -rqs '$OTEL_B64' / --exclude-dir=proc --exclude-dir=sys'
+batch run
+
+# == 片付け
+# item: （ホスト側）エージェントが終わったら、OTel の前と後ろの中継とソケットのボリュームが片付く
+! cexists moatly-otel-$OTEL_H moatly-otelup-$OTEL_H
+! volexists moatly-otelsock-$OTEL_H
+
+# == 止まるとき
+# item: 認証の権限が広ければ止まる
+chmod 644 $OTEL_AUTH
+! exec moatly --shell -c true
+stderr 'chmod 600'
+! cexists moatly-otel-$OTEL_H
+
+rm $OTEL_AUTH
+kill -KILL llm
+kill -KILL otel
+
+-- config/config.yaml --
+-- src/config.yaml --
+otel:
+  endpoint: http://localhost:11987/api/public/otel
+  headers:
+    x-langfuse-ingestion-version: "4"
+-- work/goose.sh --
+# 柵の中で goose を 1 回動かす（OTel の送り先は moatly が渡した環境変数）。偽物の LLM は意味のある答えを返さないので、答えの中身は見ない。
+# trace は goose が終わるときに送り切る。届いたかはホスト側で受け手の記録を見る
+out=$(timeout 90 goose run --no-session -t hello 2>&1)
+echo "$out" | grep -q 'goose is ready' || { echo "goose did not start: $out"; exit 1; }

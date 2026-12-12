@@ -61,7 +61,7 @@ instead (see [Linux (Fedora)](#linux-fedora)).
 
 `<llm>` stands for the LLM settings (URL and model). Each LLM gets its own relay, so a run
 with other LLM settings never changes where the agents of another run send their data.
-`<hash>` stands for the set of destinations of the enabled profiles, the relay and the MCP servers. Each set
+`<hash>` stands for the set of destinations of the enabled profiles, the relay, the MCP servers and the OpenTelemetry relay. Each set
 gets its own internal network and proxy, so agents started with different profiles cannot
 reach each other's destinations. Agents with the same destinations and LLM share them.
 
@@ -72,6 +72,7 @@ reach each other's destinations. Agents with the same destinations and LLM share
 | `moatly-llmup-<llm>` | Back relay to your LLM (a small Go program; the same image as the front relay). Lets through only the chat and model-list APIs, sets `model` to your setting, and refuses requests that would make the LLM server fetch something from outside. The only container that can see the API key. It listens only on the unix socket (in the volume `moatly-llmsock-<llm>`), not on any TCP port, and is not on any internal network. One per LLM. |
 | `moatly-proxy-<hash>` | tinyproxy. Lets through only the `host:443` destinations of the enabled profiles. With no profile, it lets nothing through. One per set of destinations. |
 | `moatly-mcp-<mcp>`, `moatly-mcpup-<mcp>` | Front and back relay to an MCP server you added (see [MCP servers](#mcp-servers)). Same image and same split as the LLM relay; the back relay is the only container that can see the server's token. One pair per MCP server URL, only while an agent that uses it runs. |
+| `moatly-otel-<otel>`, `moatly-otelup-<otel>` | Front and back relay to your OpenTelemetry endpoint (see [OpenTelemetry (Langfuse)](#opentelemetry-langfuse)). Same image and same split; the back relay is the only container that can see the endpoint's credentials. Only when `otel:` is set, while an agent runs. |
 
 moatly creates the networks and the relay containers when an agent starts, and removes those that no other running agent uses when it exits. It builds the images (`localhost/moatly-agent`, `localhost/moatly-llm`, `localhost/moatly-proxy`) on first run. Images that are no longer used are removed too (see "Usage").
 
@@ -92,6 +93,8 @@ moatly creates the networks and the relay containers when an agent starts, and r
 | An MCP server you added, through `moatly-mcp-<mcp>`: `POST`, `GET` and `DELETE` on the path of its URL | ✅ |
 | Other paths and hosts through the MCP relay, using it as a proxy | ❌ 403 |
 | The MCP server's token, its refresh token, or its sign-in (a 401 from the server becomes a 502 that tells you to run `moatly mcp login`) | ❌ |
+| Your OpenTelemetry endpoint (`otel:`), through `moatly-otel-<otel>`: `POST` on `/v1/<signal>` for the signals you set | ✅ |
+| Other paths and methods through the OpenTelemetry relay, or its credentials | ❌ |
 | Other domains, look-alike domains, plain HTTP, ports other than 443 | ❌ |
 | Direct connections by IP address, external DNS lookups | ❌ no route |
 | Ollama or other services on the host, directly | ❌ (see [Known limits](#security-model-and-known-limits) for the Podman machine VM on macOS) |
@@ -514,6 +517,47 @@ If it needs a token, save it with: moatly mcp login docs --token
 - `moatly mcp list` shows every server written in the settings file and in profiles, where it is written, and whether a token is saved or when the sign-in's access token expires (never a token). `moatly config` and `moatly doctor` show the servers used in every run.
 - `moatly mcp remove <name>` removes the server and its saved token or sign-in (they stay if another name uses the same URL). Add `-p <profile>` when the name is in more than one place. `moatly mcp login <name> --token` replaces a sign-in with a fixed token, and a sign-in replaces a fixed token.
 
+## OpenTelemetry (Langfuse)
+
+The agent's OpenTelemetry can go to an OTLP/HTTP endpoint on your machine or outside it, such as a self-hosted [Langfuse](https://langfuse.com) or an OpenTelemetry collector. You then see each of goose's LLM calls (model, tokens, time) and tool calls as spans. The agent sends to moatly's relay, and the relay adds your credentials.
+
+To send to Langfuse on this machine:
+
+1. Start Langfuse with its own guide: [Self-host Langfuse](https://langfuse.com/self-hosting) (for one machine, [Docker Compose](https://langfuse.com/self-hosting/deployment/docker-compose)). moatly does not install or start it. Create a project and its API keys (a public key `pk-lf-...` and a secret key `sk-lf-...`).
+2. Add `otel:` to the settings file:
+
+   ```yaml
+   # ~/.config/moatly/config.yaml
+   otel:
+     endpoint: http://localhost:3000/api/public/otel   # the OTLP/HTTP base; goose adds /v1/traces
+     headers:                                          # optional; not for secrets
+       x-langfuse-ingestion-version: "4"
+     signals: [traces]                                 # optional; traces (default), metrics, logs
+     capture_content: false                            # optional; see below
+   ```
+
+3. Save the keys in your terminal:
+
+   ```
+   $ moatly login otel
+   Public key (user name) for the OpenTelemetry endpoint at http://localhost:3000/api/public/otel: pk-lf-...
+   Secret key (password)
+   (input is hidden; press Enter when done):
+   Saved to ~/.local/share/moatly/otel/auth (mode 0600).
+   Only the OpenTelemetry relay reads it. The agent never sees it.
+   ```
+
+4. Run `moatly` as usual. The traces appear in Langfuse (see Langfuse's [OpenTelemetry](https://langfuse.com/integrations/native/opentelemetry) page for what it accepts).
+
+Details:
+
+- `otel:` can be set only in the settings file, not in a profile, a flag or an environment variable. Writing it there is your approval to send traces to that endpoint. Without `endpoint`, moatly starts nothing for it and passes nothing to the agent.
+- The endpoint follows the rules of an MCP server's URL: outside this machine it must use `https`; a user name, query or `#` is not allowed. `headers` cannot hold credentials (`Authorization`, `Cookie`, `X-Api-Key` and similar are refused); save those with `moatly login otel`.
+- `moatly login otel` saves Basic authentication (`Basic base64(<public key>:<secret key>)`, what Langfuse uses). For an endpoint that takes a bearer token, run `moatly login otel --bearer`. An endpoint that needs no credentials (a local collector) works without login. Both work only in a terminal, like `moatly login llm`. `moatly logout otel` removes the saved value.
+- The agent gets `OTEL_EXPORTER_OTLP_ENDPOINT=http://moatly-otel-<hash>:11434`, `OTEL_EXPORTER_OTLP_PROTOCOL=http/protobuf` and `OTEL_<SIGNAL>_EXPORTER` for each signal (`none` for those not in `signals`). The back relay `moatly-otelup-<hash>` sends only `POST` on `/v1/<signal>` for your signals to `<endpoint>/v1/<signal>`, drops the agent's `Authorization`, adds your `headers` and saved credentials, and refuses bodies over 16 MiB. Only OTLP over HTTP; gRPC is not supported.
+- **Traces carry data out of the sandbox.** `capture_content: true` sets `OTEL_INSTRUMENTATION_GENAI_CAPTURE_MESSAGE_CONTENT=true`, so the spans include the messages to and from the LLM and the tool arguments and results. Even with `false`, goose puts the user's prompt (`user_message`, `trace_input`), the answer (`trace_output`) and tool arguments (`input`) into some older fields. Send traces only to an endpoint you trust with what the agent reads.
+- `moatly config` shows the endpoint, the signals, the names of the headers and whether credentials are saved (never the credentials). `moatly doctor` checks them too.
+
 ## Adding an agent
 
 An agent is a YAML file. goose is built in. Put your own definitions in `~/.config/moatly/agents/<name>.yaml`; a file with the same name as a built-in one replaces it.
@@ -598,6 +642,7 @@ make test-workdir  # testdata/workdir.txtar: work folder, conversation history, 
 make test-mcp      # testdata/mcp.txtar: outside MCP servers through the relay
 make test-oauth    # testdata/oauth.txtar: MCP OAuth sign-in and token renewal
 make test-tls      # testdata/tls.txtar: an LLM with a private CA or a self-signed certificate
+make test-otel     # testdata/otel.txtar: OpenTelemetry through the relay
 ```
 
 They run with `go test -v`: each check is a subtest, a `# item:` line or a `batch add` line, and `go test` fails if any check fails. A known risk that is accepted is logged as `KNOWN`.

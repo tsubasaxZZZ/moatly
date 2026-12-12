@@ -5,7 +5,7 @@ package integration
 // 結合テストの土台: moatly と偽物の LLM（echo-llm）をビルドし、コンテナランタイムを決める。
 // MOATLY_RUNTIME=docker なら docker、それ以外（空・podman）なら podman。moatly 本体も同じ変数を見る。
 // 一時の設定（MOATLY_CONFIG）と置き場所（XDG_DATA_HOME）を使い、利用者の本物の設定には触れない。
-// テストは順に流す（net → agent → workdir → mcp → oauth → tls）。どれも同じ組み合わせ（プロファイルなし）の proxy などを使うので、並べて流さない。
+// テストは順に流す（net → agent → workdir → mcp → oauth → tls → otel）。どれも同じ組み合わせ（プロファイルなし）の proxy などを使うので、並べて流さない。
 
 import (
 	"crypto/sha256"
@@ -54,7 +54,7 @@ func run(m *testing.M) int {
 		return 2
 	}
 	defer rt.rmTmp(tmpRoot)
-	for _, b := range [][2]string{{"moatly", "./cmd/moatly"}, {"echo-llm", "./tests/echo-llm"}, {"echo-mcp", "./tests/echo-mcp"}} {
+	for _, b := range [][2]string{{"moatly", "./cmd/moatly"}, {"echo-llm", "./tests/echo-llm"}, {"echo-mcp", "./tests/echo-mcp"}, {"echo-otel", "./tests/echo-otel"}} {
 		c := exec.Command("go", "build", "-o", filepath.Join(binDir, b[0]), b[1])
 		c.Dir = repoRoot
 		if out, err := c.CombinedOutput(); err != nil {
@@ -253,6 +253,25 @@ func setHashMCP(dests, relay string, mcp ...string) string {
 		lines += "\nmcp=" + m
 	}
 	return sha12(lines)
+}
+
+// otelHash: OpenTelemetry の中継のハッシュ（URL・signals=<カンマでつないだもの>・名前の順の header=<名前>:<値> の行。
+// launch.OTelRelay.Hash と同じ）。headers は「名前:値」の形で、名前の順に渡す
+func otelHash(url, signals string, headers ...string) string {
+	lines := url + "\nsignals=" + signals
+	for _, h := range headers {
+		lines += "\nheader=" + h
+	}
+	return sha12(lines)
+}
+
+// setHashOTel: OpenTelemetry の中継のある組み合わせのハッシュ（setHash の行のあとに otel=<中継のハッシュ> の行。launch.SetHashOTel と同じ）
+func setHashOTel(dests, relay, otel string) string {
+	lines := "relay=" + relay
+	if dests != "" {
+		lines = dests + "\n" + lines
+	}
+	return sha12(lines + "\notel=" + otel)
 }
 
 // waitFor は cond が真になるまで、間隔 interval で最大 limit だけ待つ。

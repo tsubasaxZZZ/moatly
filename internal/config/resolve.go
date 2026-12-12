@@ -30,6 +30,7 @@ type Resolved struct {
 	State          []string // ツールが書く場所（/home/agent からの相対パス。プロファイルの順で重複なし）
 	LLM            LLMEndpoint
 	MCP            []ResolvedMCP // 使う外の MCP（名前の順）
+	OTel           *ResolvedOTel // OpenTelemetry の送り先（設定ファイルの otel:。無ければ nil）
 }
 
 // LLMEndpoint はエージェントがつなぐ LLM。宛先は承認済み（このマシンか、remote_approved と一致）。
@@ -62,6 +63,7 @@ func Resolve(cfg Config, flags Flags, profiles ProfileSource) (Resolved, error) 
 	if err := r.addMCP(cfg.MCP, ""); err != nil {
 		return Resolved{}, err
 	}
+	r.OTel = resolveOTel(cfg.OTel)
 	for _, name := range append(append([]string{}, cfg.Profiles...), flags.Profiles...) {
 		if slices.Contains(r.Profiles, name) {
 			continue

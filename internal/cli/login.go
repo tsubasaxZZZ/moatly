@@ -53,14 +53,16 @@ type MCPAuth interface {
 	SignIn(url string, s mcpauth.Store) error
 }
 
-// Login は、秘密（今は llm の API キーだけ）を人に打ち込んでもらい、置き場所に保存する。
+// Login は、秘密（llm の API キー、otel の認証）を人に打ち込んでもらい、置き場所に保存する。
+// otel は Basic（公開キーと秘密キー）で聞く（Bearer は LoginOTel）。
 func Login(h SecretHost, name string) error {
 	if err := knownSecret(name); err != nil {
 		return err
 	}
-	if !h.In.IsTerminal() {
-		// キーがスクリプトや AI のエージェントを通らないように、人が端末で打つときだけ受け付ける
-		fmt.Fprint(h.Err, "error: moatly login must be run by a person in a terminal\n(an API key should not pass through scripts or AI agents)\n")
+	if name == "otel" {
+		return LoginOTel(h, false)
+	}
+	if !h.refuseNonTerminal() {
 		return ErrReported
 	}
 	p := launch.KeyPath(launch.DataDir(h.Getenv, h.Home))
@@ -73,34 +75,26 @@ func Login(h SecretHost, name string) error {
 	return nil
 }
 
+// refuseNonTerminal は、標準入力が端末でなければ断りの文を書いて false を返す。
+// 秘密がスクリプトや AI のエージェントを通らないように、人が端末で打つときだけ受け付ける。
+func (h SecretHost) refuseNonTerminal() bool {
+	if h.In.IsTerminal() {
+		return true
+	}
+	fmt.Fprint(h.Err, "error: moatly login must be run by a person in a terminal\n(an API key should not pass through scripts or AI agents)\n")
+	return false
+}
+
 // askSecret は、秘密（API キー・MCP のトークン）を人に打ち込んでもらい、p に 0600 で保存する（端末かは呼ぶ側が確かめる）。
 // 既にあれば replace の問いで確かめ、y でなければ kept を出して保存しない（saved は false）。
 // p やフォルダ（dirs も）がシンボリックリンクなら、書かずに止める（retry は案内に出す命令）。
 func (h SecretHost) askSecret(p, retry, replace, kept, prompt, empty string, dirs ...string) (saved bool, err error) {
-	exists, err := keyExists(p, retry, dirs...)
+	if ok, err := h.confirmReplace(p, retry, replace, kept, dirs...); !ok || err != nil {
+		return false, err
+	}
+	key, err := h.readHidden(prompt, empty)
 	if err != nil {
 		return false, err
-	}
-	if exists {
-		fmt.Fprint(h.Out, replace+" [y/N] ")
-		answer, err := h.In.ReadLine()
-		if err != nil && !errors.Is(err, io.EOF) { // EOF（Ctrl-D）は答えなし＝N
-			return false, err
-		}
-		if a := strings.ToLower(strings.TrimSpace(answer)); a != "y" && a != "yes" {
-			fmt.Fprintln(h.Out, kept)
-			return false, nil
-		}
-	}
-	fmt.Fprintf(h.Out, "%s\n(input is hidden; press Enter when done): ", prompt)
-	key, err := h.In.ReadHidden()
-	fmt.Fprintln(h.Out)                        // 隠した入力では Enter が画面に出ないので、改行する
-	if err != nil && !errors.Is(err, io.EOF) { // EOF（Ctrl-D）は何も入っていないのと同じ
-		return false, err
-	}
-	key = bytes.TrimSpace(key)
-	if len(key) == 0 {
-		return false, errors.New(empty)
 	}
 	if err := saveKey(p, key); err != nil {
 		return false, err
@@ -108,10 +102,44 @@ func (h SecretHost) askSecret(p, retry, replace, kept, prompt, empty string, dir
 	return true, nil
 }
 
+// confirmReplace は、秘密のファイル p が既にあれば replace の問いで確かめる。y でなければ kept を出して false を返す（無ければ true）。
+// p やフォルダ（dirs も）がシンボリックリンクなら、止める（retry は案内に出す命令）。
+func (h SecretHost) confirmReplace(p, retry, replace, kept string, dirs ...string) (bool, error) {
+	exists, err := keyExists(p, retry, dirs...)
+	if err != nil || !exists {
+		return err == nil, err
+	}
+	fmt.Fprint(h.Out, replace+" [y/N] ")
+	answer, err := h.In.ReadLine()
+	if err != nil && !errors.Is(err, io.EOF) { // EOF（Ctrl-D）は答えなし＝N
+		return false, err
+	}
+	if a := strings.ToLower(strings.TrimSpace(answer)); a != "y" && a != "yes" {
+		fmt.Fprintln(h.Out, kept)
+		return false, nil
+	}
+	return true, nil
+}
+
+// readHidden は、prompt を出して、画面に出さずに 1 行読む（前後の空白を除く）。空なら empty のエラー。
+func (h SecretHost) readHidden(prompt, empty string) ([]byte, error) {
+	fmt.Fprintf(h.Out, "%s\n(input is hidden; press Enter when done): ", prompt)
+	key, err := h.In.ReadHidden()
+	fmt.Fprintln(h.Out)                        // 隠した入力では Enter が画面に出ないので、改行する
+	if err != nil && !errors.Is(err, io.EOF) { // EOF（Ctrl-D）は何も入っていないのと同じ
+		return nil, err
+	}
+	key = bytes.TrimSpace(key)
+	if len(key) == 0 {
+		return nil, errors.New(empty)
+	}
+	return key, nil
+}
+
 // knownSecret は、login・logout のあとの名前が知っているものかを確かめる（今は llm だけ。将来ほかを足す）。
 func knownSecret(name string) error {
-	if name != "llm" {
-		return fmt.Errorf("unknown secret %q (available: llm)", name)
+	if name != "llm" && name != "otel" {
+		return fmt.Errorf("unknown secret %q (available: llm, otel)", name)
 	}
 	return nil
 }
@@ -188,8 +216,16 @@ func Logout(h SecretHost, name string) error {
 		return err
 	}
 	p := launch.KeyPath(launch.DataDir(h.Getenv, h.Home))
+	what := "key"
+	if name == "otel" {
+		p, what = launch.OTelAuthPath(launch.DataDir(h.Getenv, h.Home)), "OpenTelemetry credentials are"
+	}
 	err := os.Remove(p)
 	if errors.Is(err, fs.ErrNotExist) {
+		if name == "otel" {
+			fmt.Fprintf(h.Out, "No %s saved at %s.\n", what, short(h.Home, p))
+			return nil
+		}
 		fmt.Fprintf(h.Out, "No key is saved at %s.\n", short(h.Home, p))
 		return nil
 	}
@@ -200,33 +236,46 @@ func Logout(h SecretHost, name string) error {
 	return nil
 }
 
-// AddLogin は、moatly login <名前>・moatly logout <名前> を cmd に足す。
-func AddLogin(cmd *cobra.Command, login, logout func(name string) error) {
+// AddLogin は、moatly login <名前> [--bearer]・moatly logout <名前> を cmd に足す。--bearer は otel にだけ使える。
+func AddLogin(cmd *cobra.Command, login func(name string, bearer bool) error, logout func(name string) error) {
 	// oneSecret は、名前を 1 つだけ受け付ける（なければ使い方を案内する）。
 	oneSecret := func(use string) cobra.PositionalArgs {
 		return func(_ *cobra.Command, args []string) error {
 			if len(args) != 1 {
-				return fmt.Errorf("say which secret: moatly %s llm", use)
+				return fmt.Errorf("say which secret: moatly %s llm (or otel)", use)
 			}
 			return nil
 		}
 	}
-	cmd.AddCommand(&cobra.Command{
-		Use:   "login llm",
-		Short: "Save the API key for your LLM (you type it in; the agent never sees it)",
-		Long: `Save the API key for your LLM. You type the key in a terminal (the input is hidden).
-It is saved to <data>/llm/key with mode 0600, in a folder with mode 0700 (see moatly config for <data>).
-Only the LLM relay reads it; the agent never sees the key.
+	var bearer bool
+	in := &cobra.Command{
+		Use:   "login llm|otel [--bearer]",
+		Short: "Save the API key for your LLM, or the credentials for your OpenTelemetry endpoint (you type them in; the agent never sees them)",
+		Long: `Save a secret. You type it in a terminal (secret input is hidden).
 This must be run by a person: it refuses input that does not come from a terminal.
-The LLM URL, model and remote_approved stay in the settings file.`,
+Only the relay that needs it reads it; the agent never sees it. See moatly config for <data>.
+
+  moatly login llm             the API key for your LLM, saved to <data>/llm/key
+  moatly login otel            the public key (user name) and secret key (password) for your
+                               OpenTelemetry endpoint (such as Langfuse), sent as Basic
+                               authentication; saved to <data>/otel/auth
+  moatly login otel --bearer   a bearer token for your OpenTelemetry endpoint instead
+
+Files have mode 0600, in folders with mode 0700. The LLM URL, model and remote_approved,
+and the otel endpoint, stay in the settings file.`,
 		Args: oneSecret("login"),
 		RunE: func(_ *cobra.Command, args []string) error {
-			return login(args[0])
+			if bearer && args[0] != "otel" {
+				return fmt.Errorf("--bearer can be used only with moatly login otel")
+			}
+			return login(args[0], bearer)
 		},
-	})
+	}
+	in.Flags().BoolVar(&bearer, "bearer", false, "with otel: save a bearer token instead of a public and secret key")
+	cmd.AddCommand(in)
 	cmd.AddCommand(&cobra.Command{
-		Use:   "logout llm",
-		Short: "Remove the saved API key for your LLM",
+		Use:   "logout llm|otel",
+		Short: "Remove the saved API key for your LLM, or the credentials for your OpenTelemetry endpoint",
 		Args:  oneSecret("logout"),
 		RunE: func(_ *cobra.Command, args []string) error {
 			return logout(args[0])

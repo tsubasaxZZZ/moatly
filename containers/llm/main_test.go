@@ -1,6 +1,9 @@
 package main
 
-import "testing"
+import (
+	"reflect"
+	"testing"
+)
 
 func env(m map[string]string) func(string) (string, bool) {
 	return func(k string) (string, bool) { v, ok := m[k]; return v, ok }
@@ -127,5 +130,46 @@ func TestLLM_CA_FILEはCAのファイルの場所で無ければ空(t *testing.T
 	base["LLM_INSECURE_SKIP_VERIFY"] = "1"
 	if _, err := configFromEnv(env(base)); err == nil {
 		t.Error("LLM_CA_FILE と LLM_INSECURE_SKIP_VERIFY=1: error = nil")
+	}
+}
+
+func Test役割otelはOTelの設定を環境変数から読み認証のファイルは決まった場所(t *testing.T) {
+	full := map[string]string{"LLM_ROLE": "otel", "OTEL_UPSTREAM": "http://host.containers.internal:3000",
+		"OTEL_HOST_HEADER": "localhost:3000", "OTEL_PATH": "/api/public/otel", "OTEL_SIGNALS": "traces,logs",
+		"OTEL_HEADERS": `{"x-langfuse-ingestion-version":"4"}`}
+	r, err := roleFromEnv(env(full))
+	if err != nil || r.front || r.otel == nil {
+		t.Fatalf("otel: %+v, %v", r, err)
+	}
+	want := OTelConfig{Upstream: "http://host.containers.internal:3000", HostHeader: "localhost:3000", Path: "/api/public/otel",
+		Signals: []string{"traces", "logs"}, Headers: map[string]string{"x-langfuse-ingestion-version": "4"}, AuthFile: "/run/secrets/otel/auth"}
+	if !reflect.DeepEqual(*r.otel, want) {
+		t.Errorf("otel = %+v, want %+v", *r.otel, want)
+	}
+	// 基点のパスと headers は空でもよい
+	full["OTEL_PATH"], full["OTEL_HEADERS"] = "", ""
+	if r, err := roleFromEnv(env(full)); err != nil || r.otel.Path != "" || len(r.otel.Headers) != 0 {
+		t.Errorf("空の OTEL_PATH・OTEL_HEADERS: %+v, %v", r.otel, err)
+	}
+	for _, k := range []string{"OTEL_UPSTREAM", "OTEL_HOST_HEADER", "OTEL_PATH", "OTEL_SIGNALS"} {
+		m := map[string]string{}
+		for k2, v := range full {
+			if k2 != k {
+				m[k2] = v
+			}
+		}
+		if _, err := roleFromEnv(env(m)); err == nil {
+			t.Errorf("%s が無くても起動する", k)
+		}
+	}
+	for k, bad := range map[string]string{"OTEL_SIGNALS": "traces,spans", "OTEL_HEADERS": "{not json"} {
+		m := map[string]string{}
+		for k2, v := range full {
+			m[k2] = v
+		}
+		m[k] = bad
+		if _, err := roleFromEnv(env(m)); err == nil {
+			t.Errorf("%s=%q でも起動する", k, bad)
+		}
 	}
 }

@@ -32,7 +32,8 @@ type written struct {
 		InsecureSkipVerify *bool   `yaml:"insecure_skip_verify"`
 		CAFile             *string `yaml:"ca_file"`
 	} `yaml:"llm"`
-	MCP map[string]MCPServer `yaml:"mcp"` // MCP は値の一覧に出さない（moatly config が別に出す）
+	MCP  map[string]MCPServer `yaml:"mcp"`  // MCP は値の一覧に出さない（moatly config が別に出す）
+	OTel OTel                 `yaml:"otel"` // otel も値の一覧に出さない（moatly config が別の節に出す）
 }
 
 // Effective は、設定ファイル（path）と環境変数から、効いている値と出どころを返す。何も書き換えない。

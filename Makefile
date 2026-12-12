@@ -11,7 +11,7 @@ SOURCES := $(shell find cmd internal containers -type f) go.mod go.sum
 INTEGRATION = $(GO) test -tags integration -count=1 -timeout 60m -v ./tests/integration/
 
 .DEFAULT_GOAL := build
-.PHONY: build test vet test-install check release-check release-snapshot integration integration-docker test-net test-agent test-workdir all clean help
+.PHONY: build test vet test-install check release-check release-snapshot integration integration-docker test-net test-agent test-workdir test-mcp test-oauth test-tls test-otel all clean help
 
 build: $(BIN) ## Build bin/moatly
 
@@ -60,6 +60,9 @@ test-oauth: ## Integration test: MCP OAuth sign-in and token renewal
 
 test-tls: ## Integration test: LLM with a private CA or a self-signed certificate
 	$(INTEGRATION) -run '^TestIntegration$$/^tls$$'
+
+test-otel: ## Integration test: OpenTelemetry through the relay (path limits, credentials, goose's traces)
+	$(INTEGRATION) -run '^TestIntegration$$/^otel$$'
 
 all: check integration ## Run everything: vet, unit tests and integration tests
 

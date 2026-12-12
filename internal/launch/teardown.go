@@ -42,9 +42,9 @@ type box struct {
 type inventory struct {
 	agents   []box
 	proxies  []box
-	relays   []box    // 前の中継（LLM の moatly-llm-<hash>・前の版の moatly-llm、外の MCP の moatly-mcp-<hash>）
-	backs    []box    // 後ろの中継（moatly-llmup-<hash>・moatly-mcpup-<hash>）
-	volumes  []string // 前と後ろの中継をつなぐソケットのボリューム（moatly-llmsock-<hash>・moatly-mcpsock-<hash>）
+	relays   []box    // 前の中継（LLM の moatly-llm-<hash>・前の版の moatly-llm、外の MCP の moatly-mcp-<hash>、OpenTelemetry の moatly-otel-<hash>）
+	backs    []box    // 後ろの中継（moatly-llmup-<hash>・moatly-mcpup-<hash>・moatly-otelup-<hash>）
+	volumes  []string // 前と後ろの中継をつなぐソケットのボリューム（moatly-llmsock-<hash>・moatly-mcpsock-<hash>・moatly-otelsock-<hash>）
 	networks []string // moatly-internal-*・moatly-egress
 }
 
@@ -94,7 +94,7 @@ func (e Ensurer) inventory() (inventory, error) {
 		return inv, err
 	}
 	for _, v := range strings.Fields(out) {
-		if strings.HasPrefix(v, relaySocketPrefix) || strings.HasPrefix(v, mcpSocketPrefix) {
+		if strings.HasPrefix(v, relaySocketPrefix) || strings.HasPrefix(v, mcpSocketPrefix) || strings.HasPrefix(v, otelSocketPrefix) {
 			inv.volumes = append(inv.volumes, v)
 		}
 	}
@@ -285,14 +285,14 @@ func (e Ensurer) Down(only string, leased []string, dryRun bool) (Report, error)
 // isProxy は、moatly の proxy のコンテナの名前か（前の版の moatly-proxy も含む）。
 func isProxy(name string) bool { return strings.HasPrefix(name, proxyPrefix) || name == ProxyName }
 
-// isRelay は、moatly の前の中継（LLM・外の MCP）のコンテナの名前か（前の版の moatly-llm も含む）。
+// isRelay は、moatly の前の中継（LLM・外の MCP・OpenTelemetry）のコンテナの名前か（前の版の moatly-llm も含む）。
 func isRelay(name string) bool {
-	return strings.HasPrefix(name, relayPrefix) || name == RelayName || strings.HasPrefix(name, mcpPrefix)
+	return strings.HasPrefix(name, relayPrefix) || name == RelayName || strings.HasPrefix(name, mcpPrefix) || strings.HasPrefix(name, otelPrefix)
 }
 
-// isBack は、moatly の後ろの中継（LLM・外の MCP）のコンテナの名前か。
+// isBack は、moatly の後ろの中継（LLM・外の MCP・OpenTelemetry）のコンテナの名前か。
 func isBack(name string) bool {
-	return strings.HasPrefix(name, relayBackPrefix) || strings.HasPrefix(name, mcpBackPrefix)
+	return strings.HasPrefix(name, relayBackPrefix) || strings.HasPrefix(name, mcpBackPrefix) || strings.HasPrefix(name, otelBackPrefix)
 }
 
 // pairKey は、前の中継・後ろの中継・ソケットのボリュームの名前から、組（LLM か MCP と、ハッシュ）を表す鍵を作る。
@@ -301,6 +301,7 @@ func pairKey(name string) string {
 	for _, p := range [][2]string{
 		{relayPrefix, "llm:"}, {relayBackPrefix, "llm:"}, {relaySocketPrefix, "llm:"},
 		{mcpPrefix, "mcp:"}, {mcpBackPrefix, "mcp:"}, {mcpSocketPrefix, "mcp:"},
+		{otelPrefix, "otel:"}, {otelBackPrefix, "otel:"}, {otelSocketPrefix, "otel:"},
 	} {
 		if h, ok := strings.CutPrefix(name, p[0]); ok {
 			return p[1] + h

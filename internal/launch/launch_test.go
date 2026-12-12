@@ -576,7 +576,8 @@ func TestRun_ca_fileならCAのフォルダを後ろの中継にだけマウン�
 	}
 	set := SetHash(nil, relay.Hash())
 	for _, a := range append(append(args, h.serviceRun(ProxyContainer(set))...), h.serviceRun(RelayContainer(relay.Hash()))...) {
-		if strings.Contains(a, "moatly-ca") || strings.Contains(a, "llm-ca") || strings.Contains(a, "corp-ca.pem") || strings.Contains(a, "LLM_CA_FILE") {
+		// コンテナの名前（moatly-llm-<hash>）は hash が ca で始まることがあるので、名前に紛れない形（パスと変数名）で探す
+		if strings.Contains(a, "/run/moatly-ca") || strings.Contains(a, "/llm-ca/") || strings.Contains(a, "corp-ca.pem") || strings.Contains(a, "LLM_CA_FILE") {
 			t.Errorf("エージェント・proxy・前の中継に CA が渡った: %q", a)
 		}
 	}

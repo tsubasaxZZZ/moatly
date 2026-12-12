@@ -64,7 +64,20 @@ func run(m *testing.M) int {
 	}
 	os.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
 	fmt.Printf("(runtime: %s %s)\n", rt.name, rt.version())
+	fmt.Printf("(LLM model: %s; MOATLY_TEST_LLM_MODEL to change it)\n", llmModel)
 	return m.Run()
+}
+
+// llmModel は、このマシンの LLM（127.0.0.1:11434）で起動するときのモデル。
+// 初期値は moatly の初期値と同じ。手元の Ollama に無ければ、MOATLY_TEST_LLM_MODEL で手元にあるモデルを指す
+// （例: MOATLY_TEST_LLM_MODEL=deepseek-r1:8b make test-workdir）。CI の偽物の Ollama（tests/fake-ollama.conf）は初期値に答える。
+var llmModel = testLLMModel()
+
+func testLLMModel() string {
+	if m := os.Getenv("MOATLY_TEST_LLM_MODEL"); m != "" {
+		return m
+	}
+	return "qwen3-coder:30b"
 }
 
 // runtimeInfo はコンテナランタイムとその性質。

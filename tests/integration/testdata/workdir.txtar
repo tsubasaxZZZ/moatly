@@ -180,7 +180,7 @@ batch add 'エージェントの環境変数にキーがない' ok '! env | grep
 batch add 'エージェントのファイルにキーがない' ok '! grep -rqs '$SECRET' / --exclude-dir=proc --exclude-dir=sys'
 batch add 'OPENAI_API_KEY などの本物の鍵は渡らない' ok '! env | grep -i -e api_key -e token | grep -v -q moatly-dummy-key'
 batch run
-env MOATLY_LLM_URL= MOATLY_LLM_MODEL=
+env MOATLY_LLM_URL= MOATLY_LLM_MODEL=$LLM_MODEL
 kill -KILL echo
 
 # == ホストのプロキシの設定（認証情報が入りうる）は柵の中に入らない

@@ -172,6 +172,13 @@ func Run(opts Options, h Host) error {
 		agentMCP[i] = agent.MCP{Name: m.Name, URI: mcps[i].URI()}
 		mcpNames[i] = MCPContainer(mcps[i].Hash())
 	}
+	// OpenTelemetry の送り先（設定ファイルの otel:）も、エージェントから前の中継の名前で届く（認証は後ろの中継だけが持つ）
+	var otel *OTelRelay
+	otelHash := ""
+	if r.OTel != nil {
+		o := OTelRelayFor(*r.OTel, found.Runtime.HostName())
+		otel, otelHash = &o, o.Hash()
+	}
 	launch, err := def.Build(agent.LLM{Mode: relay.Mode, BaseURL: agent.RelayURL, Model: r.LLM.Model, Context: r.LLM.Context, MCP: agentMCP})
 	if err != nil {
 		return err
@@ -188,7 +195,7 @@ func Run(opts Options, h Host) error {
 	rootless := localRootless(found, eng)
 	e := Ensurer{RT: found.Runtime, Eng: eng, Cmd: found.Name, Defs: h.Defs, Stderr: h.Stderr, Alive: leaseAlive(stateDir), Store: StoreID(stateDir)}
 	// 内側のネットワークと proxy は、宛先の組み合わせごとに分ける（ほかの起動の宛先が混ざらない）
-	set := SetHash(r.Egress, relay.Hash(), mcpHashes(mcps)...)
+	set := SetHashOTel(r.Egress, relay.Hash(), otelHash, mcpHashes(mcps)...)
 	internalNet := InternalNetwork(set)
 	spec.Networks = []string{internalNet}
 	hashes := map[string]string{}
@@ -226,6 +233,14 @@ func Run(opts Options, h Host) error {
 		}
 		mcpServices[i] = mcpService{relay: m, token: tokenMount}
 	}
+	var otelSvc *otelService
+	if otel != nil {
+		authMount, err := otelAuth(stateDir)
+		if err != nil {
+			return err
+		}
+		otelSvc = &otelService{relay: *otel, auth: authMount}
+	}
 	// サインイン済みの MCP は、中継が読む前に、期限の半分を過ぎたアクセストークンを更新しておく
 	renewer := newMCPRenewer(h.HTTP, stateDir, mcps, h.Stderr)
 	renewer.renew(context.Background(), h.now())
@@ -246,7 +261,7 @@ func Run(opts Options, h Host) error {
 	if _, derr := e.Down(set, LiveLeases(stateDir), false); derr != nil {
 		warnCleanup(h.Stderr, derr)
 	}
-	err = e.prepareSet(set, r, relay, hashes, backMounts, rootless, mcpServices)
+	err = e.prepareSet(set, r, relay, hashes, backMounts, rootless, mcpServices, otelSvc)
 	if err == nil && isProfileImage(agentImage) {
 		// イメージを最後に使った日（片付けの判断に使う）。書けなくても起動は止めない
 		_ = RecordImageUse(stateDir, agentImage, h.now())
@@ -262,6 +277,18 @@ func Run(opts Options, h Host) error {
 	}
 	spec.Mounts = append(spec.Mounts, mounts...)
 	spec.Mounts = append(spec.Mounts, stateMounts...)
+	// エージェントは、MCP と OpenTelemetry の前の中継には、プロキシを通さずに直接つなぐ
+	direct := slices.Clone(mcpNames)
+	if otel != nil {
+		direct = append(direct, OTelContainer(otelHash))
+	}
+	agentEnv := AgentEnv(launch, direct...)
+	if otel != nil {
+		// moatly の値を、定義の env より優先する（送り先を中継の外に向けさせない）
+		for k, v := range otel.AgentEnv() {
+			agentEnv[k] = v
+		}
+	}
 	args, err := found.Runtime.RunArgs(runtime.RunRequest{
 		Spec:    spec,
 		Name:    agentPrefix + randomID(),
@@ -269,7 +296,7 @@ func Run(opts Options, h Host) error {
 		User:    AgentUser,
 		KeepID:  rootless,
 		Command: command(opts, launch),
-		Env:     AgentEnv(launch, mcpNames...),
+		Env:     agentEnv,
 		TTY:     h.TTY,
 		// moatly が消えても動き続けるコンテナ（置き去り）を、リースで見分けるため
 		Labels: map[string]string{LeaseLabel: lease.Name(), StoreLabel: e.Store},
@@ -319,7 +346,7 @@ func warnCleanup(stderr io.Writer, err error) {
 // 中継は前と後ろの 2 つのコンテナで、同じイメージ（LLM_ROLE で役割を選ぶ）を上流ごとの名前付きボリュームの unix ソケットでつなぐ。
 //   - 後ろ（moatly-llmup-<hash>）: 宛先・model・キー（と llm.ca_file の CA）を持ち、ソケットだけで待ち受ける。LLM に届くネットワークで動く（relayBackRequest）
 //   - 前（moatly-llm-<hash>）: 内側のネットワークで :11434 を受け、ソケットへ流すだけ。キー・宛先・外への経路を持たない
-func (e Ensurer) prepareSet(set string, r config.Resolved, relay Relay, hashes map[string]string, backMounts []sandbox.Mount, rootless bool, mcps []mcpService) error {
+func (e Ensurer) prepareSet(set string, r config.Resolved, relay Relay, hashes map[string]string, backMounts []sandbox.Mount, rootless bool, mcps []mcpService, otel *otelService) error {
 	internalNet := InternalNetwork(set)
 	relayName := RelayContainer(relay.Hash())
 	subnet, err := e.Networks(internalNet)
@@ -358,6 +385,18 @@ func (e Ensurer) prepareSet(set string, r config.Resolved, relay Relay, hashes m
 		name := MCPContainer(m.relay.Hash())
 		// エージェントからは、前の中継の名前（goose の設定の URI に書く）で届く
 		if err := e.front(name, name, MCPSocketVolume(m.relay.Hash()), internalNet, hashes["llm"]); err != nil {
+			return err
+		}
+	}
+	// OpenTelemetry の送り先も、同じ形の前と後ろの中継を用意する（後ろの中継が設定のヘッダーと認証を付ける）
+	if otel != nil {
+		back := backRequest(OTelBackContainer(otel.relay.Hash()), OTelSocketVolume(otel.relay.Hash()), otel.relay.Env(), otel.relay.HostAccess, rootless)
+		back.Mounts = []sandbox.Mount{otel.auth}
+		if _, err := e.Service(back, hashes["llm"]); err != nil {
+			return err
+		}
+		name := OTelContainer(otel.relay.Hash())
+		if err := e.front(name, name, OTelSocketVolume(otel.relay.Hash()), internalNet, hashes["llm"]); err != nil {
 			return err
 		}
 	}

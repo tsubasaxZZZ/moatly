@@ -59,7 +59,7 @@ moatly は、エージェント（デフォルトは goose）をコンテナの�
 (*) Linux の rootless の Podman でこのマシンの LLM を使う場合、後ろの中継コンテナは専用のネットワークで動きます（[Linux（Fedora）](#linuxfedora) を参照）。
 
 `<llm>` は LLM の設定（URL とモデル）を表します。中継コンテナは LLM ごとに分けて作るので、別の LLM の設定で moatly を起動しても、ほかのエージェントのデータの送り先は変わりません。
-`<hash>` は、有効なプロファイルの接続先の組み合わせと、中継コンテナと、MCP サーバーを表します。内部ネットワークとプロキシはこの組み合わせごとに分けて作るので、違うプロファイルで起動したエージェントは、互いの接続先に通信できません。接続先と LLM が同じエージェントどうしは、これらを共有します。
+`<hash>` は、有効なプロファイルの接続先の組み合わせと、中継コンテナと、MCP サーバーと、OpenTelemetry の中継コンテナを表します。内部ネットワークとプロキシはこの組み合わせごとに分けて作るので、違うプロファイルで起動したエージェントは、互いの接続先に通信できません。接続先と LLM が同じエージェントどうしは、これらを共有します。
 
 | コンテナ | 役割 |
 |---|---|
@@ -68,6 +68,7 @@ moatly は、エージェント（デフォルトは goose）をコンテナの�
 | `moatly-llmup-<llm>` | LLM への後ろの中継コンテナ（Go で書いた小さなプログラム。イメージは前の中継コンテナと同じ）。チャットとモデル一覧の API だけを通し、`model` を設定値に置き換え、LLM のサーバーに外部のリソースを取得させるリクエストを拒否します。API キーを参照できるのはこのコンテナだけです。待ち受けるのは unix ソケット（ボリューム `moatly-llmsock-<llm>` の中）だけで、TCP のポートは開けず、内部ネットワークにもつながりません。LLM ごとに 1 つ作られます |
 | `moatly-proxy-<hash>` | tinyproxy。有効なプロファイルに書かれた `host:443` の接続先だけを通します。プロファイルがなければ何も通しません。接続先の組み合わせごとに 1 つ作られます |
 | `moatly-mcp-<mcp>`、`moatly-mcpup-<mcp>` | 追加した MCP サーバーへの前と後ろの中継コンテナ（[MCP サーバー](#mcp-サーバー)を参照）。イメージも前と後ろの分け方も LLM の中継コンテナと同じで、MCP サーバーのトークンを参照できるのは後ろの中継コンテナだけです。MCP サーバーの URL ごとに 1 組作られ、その MCP サーバーを使うエージェントが動いているあいだだけ存在します |
+| `moatly-otel-<otel>`、`moatly-otelup-<otel>` | OpenTelemetry の送り先への前と後ろの中継コンテナ（[OpenTelemetry（Langfuse）](#opentelemetrylangfuse)を参照）。イメージも前と後ろの分け方も同じで、送り先の認証を参照できるのは後ろの中継コンテナだけです。`otel:` を設定したときだけ、エージェントが動いているあいだ存在します |
 
 moatly は、エージェントの起動時にネットワークと中継コンテナを作成し、エージェントの終了時に、そのうちほかの実行中のエージェントが使っていないものを削除します。イメージ（`localhost/moatly-agent`、`localhost/moatly-llm`、`localhost/moatly-proxy`）は初回の起動時にビルドし、使われなくなったものは削除します（「使い方」を参照）。
 
@@ -88,6 +89,8 @@ moatly は、エージェントの起動時にネットワークと中継コン�
 | `moatly-mcp-<mcp>` 経由の、追加した MCP サーバー: URL のパスへの `POST`、`GET`、`DELETE` | ✅ |
 | MCP の中継コンテナ経由のほかのパスやホスト、MCP の中継コンテナをプロキシとして使うこと | ❌ 403 |
 | MCP サーバーのトークンやリフレッシュトークン、MCP サーバーへのサインイン（MCP サーバーが返す 401 は、`moatly mcp login` を案内する 502 に置き換えられる） | ❌ |
+| `moatly-otel-<otel>` 経由の、OpenTelemetry の送り先（`otel:`）: 設定した信号の `/v1/<信号>` への `POST` | ✅ |
+| OpenTelemetry の中継コンテナ経由のほかのパスやメソッド、送り先の認証 | ❌ |
 | ほかのドメイン、似せたドメイン、平文の HTTP、443 以外のポート | ❌ |
 | IP アドレスを直接指定した接続、外部の DNS での名前解決 | ❌ 経路がない |
 | ホストの Ollama やほかのサービスへの直接の接続 | ❌（macOS の Podman machine の VM については[既知の制限](#セキュリティモデルと既知の制限)を参照） |
@@ -514,6 +517,47 @@ If it needs a token, save it with: moatly mcp login docs --token
 - `moatly mcp list` は、設定ファイルとプロファイルに書かれたすべての MCP サーバーについて、書かれている場所と、トークンが保存されているかどうか、またはサインインのアクセストークンの期限を表示します（トークンそのものは表示しません）。`moatly config` と `moatly doctor` は、すべての起動で使う MCP サーバーを表示します。
 - `moatly mcp remove <name>` は、MCP サーバーと、保存したトークンやサインインを削除します（同じ URL をほかの名前が使っている場合は残します）。同じ名前が複数の場所にある場合は `-p <profile>` を付けます。`moatly mcp login <name> --token` はサインインを固定のトークンに置き換え、サインインは固定のトークンを置き換えます。
 
+## OpenTelemetry（Langfuse）
+
+エージェントの OpenTelemetry を、このマシンや外にある OTLP/HTTP の送り先（self-host の [Langfuse](https://langfuse.com) や OpenTelemetry のコレクターなど）に送れます。goose の LLM の呼び出し（モデル、トークン数、かかった時間）とツールの呼び出しを、span として見られます。エージェントは moatly の中継コンテナに送り、中継コンテナが認証を付けます。
+
+このマシンの Langfuse に送る手順:
+
+1. Langfuse を公式の手順で起動します: [Self-host Langfuse](https://langfuse.com/self-hosting)（1 台のマシンなら [Docker Compose](https://langfuse.com/self-hosting/deployment/docker-compose)）。moatly は Langfuse をインストールも起動もしません。プロジェクトと API キー（公開キー `pk-lf-...` と秘密キー `sk-lf-...`）を作ります。
+2. 設定ファイルに `otel:` を書きます。
+
+   ```yaml
+   # ~/.config/moatly/config.yaml
+   otel:
+     endpoint: http://localhost:3000/api/public/otel   # OTLP/HTTP の基点。goose が /v1/traces を足す
+     headers:                                          # 任意。秘密は書かない
+       x-langfuse-ingestion-version: "4"
+     signals: [traces]                                 # 任意。traces（デフォルト）、metrics、logs
+     capture_content: false                            # 任意。下の注意を参照
+   ```
+
+3. ターミナルでキーを保存します。
+
+   ```
+   $ moatly login otel
+   Public key (user name) for the OpenTelemetry endpoint at http://localhost:3000/api/public/otel: pk-lf-...
+   Secret key (password)
+   (input is hidden; press Enter when done):
+   Saved to ~/.local/share/moatly/otel/auth (mode 0600).
+   Only the OpenTelemetry relay reads it. The agent never sees it.
+   ```
+
+4. いつもどおり `moatly` を起動します。trace が Langfuse に表示されます（Langfuse が受け付けるものは、Langfuse の [OpenTelemetry](https://langfuse.com/integrations/native/opentelemetry) のページを参照）。
+
+詳細:
+
+- `otel:` は設定ファイルにだけ書けます。プロファイル、フラグ、環境変数では設定できません。設定ファイルに書くことが、その送り先へ trace を送ることの承認になります。`endpoint` がなければ、moatly は何も起動せず、エージェントにも何も渡しません。
+- 送り先の決まりは MCP サーバーの URL と同じです。このマシンの外なら `https` が必要で、ユーザー名、クエリ、`#` は使えません。`headers` には認証を書けません（`Authorization`、`Cookie`、`X-Api-Key` などは拒否します）。認証は `moatly login otel` で保存します。
+- `moatly login otel` は Basic 認証（Langfuse が使う `Basic base64(<公開キー>:<秘密キー>)`）を保存します。Bearer トークンを受け付ける送り先には `moatly login otel --bearer` を使います。認証のいらない送り先（このマシンのコレクターなど）は、login しなくても使えます。どちらも `moatly login llm` と同じく、ターミナルでだけ動きます。`moatly logout otel` で保存した値を削除できます。
+- エージェントには `OTEL_EXPORTER_OTLP_ENDPOINT=http://moatly-otel-<hash>:11434`、`OTEL_EXPORTER_OTLP_PROTOCOL=http/protobuf`、信号ごとの `OTEL_<信号>_EXPORTER`（`signals` にないものは `none`）を渡します。後ろの中継コンテナ `moatly-otelup-<hash>` は、設定した信号の `/v1/<信号>` への `POST` だけを `<endpoint>/v1/<信号>` に送ります。エージェントの `Authorization` は破棄し、設定の `headers` と保存した認証を付けます。16 MiB を超える本文は拒否します。OTLP は HTTP だけで、gRPC は使えません。
+- **trace はサンドボックスの外へデータを運びます。** `capture_content: true` にすると `OTEL_INSTRUMENTATION_GENAI_CAPTURE_MESSAGE_CONTENT=true` を渡し、LLM とのやりとりの中身や、ツールの引数と結果も span に入ります。`false` のままでも、goose は一部の古い項目に、ユーザーの入力（`user_message`、`trace_input`）、応答（`trace_output`）、ツールの引数（`input`）を入れます。エージェントが読むデータを任せてよい送り先にだけ送ってください。
+- `moatly config` は、送り先、信号、ヘッダーの名前、認証を保存したかどうかを表示します（認証そのものは表示しません）。`moatly doctor` もこれらを確認します。
+
 ## エージェントの追加
 
 エージェントは YAML ファイルで定義します。goose の定義は moatly に組み込まれています。独自の定義は `~/.config/moatly/agents/<name>.yaml` に置きます。組み込みと同じ名前のファイルを置くと、組み込みの定義の代わりにそのファイルを使います。
@@ -597,6 +641,7 @@ make test-workdir  # testdata/workdir.txtar: 作業ディレクトリ、会話�
 make test-mcp      # testdata/mcp.txtar: 中継を経由した外部の MCP サーバー
 make test-oauth    # testdata/oauth.txtar: MCP の OAuth のサインインとトークンの更新
 make test-tls      # testdata/tls.txtar: プライベート CA や自己署名の証明書を使う LLM
+make test-otel     # testdata/otel.txtar: 中継コンテナを通した OpenTelemetry
 ```
 
 `go test -v` で実行します。チェックはサブテスト、`# item:` の行、`batch add` の行のどれかで、1 つでも失敗すれば `go test` が失敗します。受け入れている既知のリスクは `KNOWN` としてログに出します。

@@ -6,6 +6,7 @@ package config
 //   [x] llm.insecure_skip_verify も出す（true / false。設定ファイルにだけ書ける）
 //   [x] llm.ca_file も出す（絶対パスにしたもの。書かなければ空。設定ファイルにだけ書ける）
 //   [x] 環境変数で上書きした値は、出どころが環境変数の名前（設定ファイルより先）
+//   [x] otel: のある設定ファイルも読める（otel は値の一覧に出さない。moatly config が別の節に出す）
 //   - profiles はカンマで並べる。空なら値は空（strings.Join のまま。最初から通るので書かない）
 //   - 設定ファイルや環境変数が正しくなければエラー（Load・ApplyEnv のエラーをそのまま返す。最初から通るので書かない）
 //   - 何も書き換えない（読むだけ。書く処理を呼んでいないので、テストは書かない）
@@ -128,5 +129,12 @@ func TestEffective_ca_fileは絶対パスにして出し出どころは設定フ
 	want := Value{"llm.ca_file", filepath.Join(filepath.Dir(p), "corp-ca.pem"), p}
 	if v := find(t, got, want.Name); v != want {
 		t.Errorf("%s = %+v, want %+v", want.Name, v, want)
+	}
+}
+
+func TestEffective_otelのある設定ファイルも読める(t *testing.T) {
+	p := writeConfig(t, "otel:\n  endpoint: http://localhost:4318\n  signals: [traces]\n")
+	if _, err := Effective(p, noEnv); err != nil {
+		t.Fatal(err)
 	}
 }

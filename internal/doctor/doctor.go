@@ -66,11 +66,11 @@ type Host struct {
 	Now      func() time.Time                                       // 今の時刻（MCP のサインインの期限の目安）。nil なら time.Now
 }
 
-// Run は、9 つの項目を確かめる。
+// Run は、10 個の項目を確かめる。
 func Run(h Host) Report {
 	s := &state{h: h}
 	var r Report
-	r.Checks = append(r.Checks, s.checkConfig(), s.checkRuntime(), s.checkMachine(), s.checkLLM(), s.checkModel(), s.checkAPIKey(), s.checkProfiles(), s.checkMCP(), s.checkImages())
+	r.Checks = append(r.Checks, s.checkConfig(), s.checkRuntime(), s.checkMachine(), s.checkLLM(), s.checkModel(), s.checkAPIKey(), s.checkProfiles(), s.checkMCP(), s.checkOTel(), s.checkImages())
 	return r
 }
 
@@ -409,6 +409,38 @@ func (s *state) checkMCP() Check {
 		names = append(names, m.Name+" ("+status+")")
 	}
 	return ok(c, strings.Join(names, ", "))
+}
+
+// checkOTel は、OpenTelemetry の送り先（設定ファイルの otel:）と、このマシンか外か・信号・認証の有無を出す。
+// 送り先の形は config が確かめる（形が違えば config が fail）。認証の中身は読まない（lstat だけ）。
+func (s *state) checkOTel() Check {
+	c := Check{ID: "otel"}
+	if !s.resOK {
+		return skip(c, "cannot check (the config has a problem)")
+	}
+	o := s.res.OTel
+	if o == nil {
+		return skip(c, "off")
+	}
+	p := launch.OTelAuthPath(launch.DataDir(s.h.Getenv, s.h.Home))
+	status, good := launch.OTelAuthStatus(s.h.Lstat, p)
+	if !good {
+		// 認証は人が自分の端末で置く（moatly login otel）
+		fix := "chmod 600 " + p + ", or save them again with moatly login otel"
+		if !strings.HasPrefix(status, "set (mode") {
+			fix = "remove " + p + ", then run moatly login otel"
+		}
+		return fail(c, "credentials: "+status, fix, true)
+	}
+	where := "outside this machine"
+	if o.Endpoint.Local {
+		where = "this machine"
+	}
+	cred := "credentials set"
+	if status == "none" {
+		cred = "no credentials"
+	}
+	return ok(c, fmt.Sprintf("%s (%s; %s; %s)", o.URL, where, strings.Join(o.Signals, ", "), cred))
 }
 
 // checkImages は、起動に使うイメージが今の定義で作られているかを、ラベルを読むだけで確かめる（作らない）。

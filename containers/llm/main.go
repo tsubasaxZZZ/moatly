@@ -1,11 +1,13 @@
 package main
 
 import (
+	"encoding/json"
 	"fmt"
 	"log"
 	"net"
 	"net/http"
 	"os"
+	"strings"
 	"time"
 )
 
@@ -96,6 +98,48 @@ func mcpConfigFromEnv(lookup func(string) (string, bool)) (MCPConfig, error) {
 	return cfg, nil
 }
 
+// otelConfigFromEnv は、OpenTelemetry の後ろの中継の設定を環境変数から作る。
+//
+//	OTEL_UPSTREAM     宛先の scheme://host:port
+//	OTEL_HOST_HEADER  宛先に送る Host ヘッダー
+//	OTEL_PATH         基点のパス（設定の endpoint のパス。空でもよい）
+//	OTEL_SIGNALS      通す信号をカンマでつないだもの（traces・metrics・logs）
+//	OTEL_HEADERS      上流に付けるヘッダー（JSON のオブジェクト。無いか空なら付けない）
+func otelConfigFromEnv(lookup func(string) (string, bool)) (OTelConfig, error) {
+	cfg := OTelConfig{AuthFile: AuthFile}
+	for _, f := range []struct {
+		name  string
+		to    *string
+		empty bool
+	}{
+		{"OTEL_UPSTREAM", &cfg.Upstream, false},
+		{"OTEL_HOST_HEADER", &cfg.HostHeader, false},
+		{"OTEL_PATH", &cfg.Path, true},
+	} {
+		v, ok := lookup(f.name)
+		if !ok || (v == "" && !f.empty) {
+			return OTelConfig{}, fmt.Errorf("%s is not set", f.name)
+		}
+		*f.to = v
+	}
+	signals, _ := lookup("OTEL_SIGNALS")
+	if signals == "" {
+		return OTelConfig{}, fmt.Errorf("OTEL_SIGNALS is not set")
+	}
+	for _, s := range strings.Split(signals, ",") {
+		if s != "traces" && s != "metrics" && s != "logs" {
+			return OTelConfig{}, fmt.Errorf("OTEL_SIGNALS: unknown signal %q", s)
+		}
+		cfg.Signals = append(cfg.Signals, s)
+	}
+	if h, _ := lookup("OTEL_HEADERS"); h != "" {
+		if err := json.Unmarshal([]byte(h), &cfg.Headers); err != nil {
+			return OTelConfig{}, fmt.Errorf("OTEL_HEADERS: %w", err)
+		}
+	}
+	return cfg, nil
+}
+
 func main() {
 	r, err := roleFromEnv(os.LookupEnv)
 	if err != nil {
@@ -110,7 +154,9 @@ func main() {
 		log.Fatal(Forward(l, SocketFile, socketWait))
 	}
 	var h http.Handler
-	if r.mcp != nil {
+	if r.otel != nil {
+		h = NewOTelHandler(*r.otel)
+	} else if r.mcp != nil {
 		h = NewMCPHandler(*r.mcp)
 	} else if h, err = NewHandler(r.cfg); err != nil {
 		log.Fatalf("moatly-llm: %v", err)
@@ -120,7 +166,9 @@ func main() {
 		log.Fatalf("moatly-llm: %v", err)
 	}
 	srv := &http.Server{Handler: h, ReadHeaderTimeout: 30 * time.Second}
-	if r.mcp != nil {
+	if r.otel != nil {
+		log.Printf("moatly-llm: relaying %s to the OpenTelemetry endpoint %s%s (%s)", SocketFile, r.otel.Upstream, r.otel.Path, strings.Join(r.otel.Signals, ", "))
+	} else if r.mcp != nil {
 		log.Printf("moatly-llm: relaying %s to the MCP server %s (%s%s)", SocketFile, r.mcp.Name, r.mcp.Upstream, r.mcp.Path)
 	} else {
 		log.Printf("moatly-llm: relaying %s to %s (%s, model %s)", SocketFile, r.cfg.Upstream, r.cfg.Mode, r.cfg.Model)
@@ -140,10 +188,13 @@ func main() {
 //	LLM_ROLE=back   後ろの中継。ソケットだけで待ち受け、許すパス・model の固定・キーの付け替えをして LLM へ送る
 //	LLM_ROLE=mcp    外の MCP の後ろの中継。ソケットだけで待ち受け、設定の URL のパスだけを通し、トークンを付け替えて MCP のサーバーへ送る
 //	                （前の中継は LLM と同じ front。ソケットのボリュームを MCP の URL ごとに分ける）
+//	LLM_ROLE=otel   OpenTelemetry の後ろの中継。ソケットだけで待ち受け、POST の /v1/<信号> だけを通し、
+//	                設定のヘッダーと認証を付けて OTLP/HTTP の受け手へ送る（前の中継は LLM と同じ front）
 type role struct {
 	front bool
 	cfg   Config
-	mcp   *MCPConfig // LLM_ROLE=mcp のときだけ
+	mcp   *MCPConfig  // LLM_ROLE=mcp のときだけ
+	otel  *OTelConfig // LLM_ROLE=otel のときだけ
 }
 
 // roleFromEnv は、LLM_ROLE から役割を決める（後ろなら configFromEnv の設定も読む）。
@@ -157,7 +208,10 @@ func roleFromEnv(lookup func(string) (string, bool)) (role, error) {
 	case "mcp":
 		cfg, err := mcpConfigFromEnv(lookup)
 		return role{mcp: &cfg}, err
+	case "otel":
+		cfg, err := otelConfigFromEnv(lookup)
+		return role{otel: &cfg}, err
 	default:
-		return role{}, fmt.Errorf("LLM_ROLE must be front, back or mcp, not %q", v)
+		return role{}, fmt.Errorf("LLM_ROLE must be front, back, mcp or otel, not %q", v)
 	}
 }

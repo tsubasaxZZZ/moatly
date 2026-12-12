@@ -29,6 +29,7 @@ type configReport struct {
 	Files  configFiles    `json:"files"`
 	Values []config.Value `json:"values"`
 	MCP    []mcpValue     `json:"mcp"`
+	OTel   *otelValue     `json:"otel"` // OpenTelemetry の送り先（otel: が無ければ null）
 	// mcpErr は、使う MCP を決められなかった誤り（名前の重なりなど）。--json では出さない（moatly doctor が出す）
 	mcpErr error
 }
@@ -39,6 +40,15 @@ type mcpValue struct {
 	URL    string `json:"url"`
 	Source string `json:"source"` // 書いてあるファイル（絶対パス）
 	Token  string `json:"token"`  // トークンの有無（none・token・直し方の案内。中身は読まない）
+}
+
+// otelValue は、OpenTelemetry の送り先（設定ファイルの otel:）。ヘッダーは名前だけを出す。
+type otelValue struct {
+	Endpoint       string   `json:"endpoint"`
+	Signals        []string `json:"signals"`
+	Headers        []string `json:"headers"` // 名前だけ（並べたもの）
+	CaptureContent bool     `json:"capture_content"`
+	Credentials    string   `json:"credentials"` // 認証の有無（none・set・直し方の案内。中身は読まない）
 }
 
 // configFiles は、設定とデータの場所。パスは絶対パス。
@@ -68,6 +78,7 @@ func ShowConfig(h ConfigHost, out io.Writer, jsonOut bool) error {
 	fmt.Fprintln(out)
 	writeValues(out, h.Home, r.Values)
 	writeMCP(out, h.Home, r)
+	writeOTel(out, r.OTel)
 	fmt.Fprint(out, howToChange)
 	return nil
 }
@@ -111,7 +122,7 @@ func (h ConfigHost) report() (configReport, error) {
 		}
 	}
 	mcp, mcpErr := h.mcpValues(path)
-	return configReport{Files: f, Values: values, MCP: mcp, mcpErr: mcpErr}, nil
+	return configReport{Files: f, Values: values, MCP: mcp, mcpErr: mcpErr, OTel: h.otelValue(path)}, nil
 }
 
 // mcpValues は、どの起動でも使う外の MCP（設定ファイルと、設定の profiles の分）を、起動と同じ決め方で集める。
@@ -141,6 +152,45 @@ func (h ConfigHost) mcpValues(path string) ([]mcpValue, error) {
 		out = append(out, mcpValue{Name: m.Name, URL: m.URL, Source: src, Token: token})
 	}
 	return out, nil
+}
+
+// otelValue は、OpenTelemetry の送り先と認証の有無（otel: が無いか、設定を読めなければ nil）。
+func (h ConfigHost) otelValue(path string) *otelValue {
+	cfg, err := config.Load(path)
+	if err != nil {
+		return nil // 設定の誤りは値の一覧（config.Effective）が返す
+	}
+	o := cfg.ResolveOTel()
+	if o == nil {
+		return nil
+	}
+	headers := make([]string, 0, len(o.Headers))
+	for k := range o.Headers {
+		headers = append(headers, k)
+	}
+	slices.Sort(headers)
+	cred, _ := launch.OTelAuthStatus(h.Lstat, launch.OTelAuthPath(launch.DataDir(h.Getenv, h.Home)))
+	return &otelValue{Endpoint: o.URL, Signals: o.Signals, Headers: headers, CaptureContent: o.CaptureContent, Credentials: cred}
+}
+
+// writeOTel は、OpenTelemetry の送り先の節を書く。
+func writeOTel(out io.Writer, o *otelValue) {
+	if o == nil {
+		fmt.Fprintln(out, "\nOpenTelemetry: off (set otel.endpoint in the settings file to send the agent's traces)")
+		return
+	}
+	cred := o.Credentials
+	if cred == "none" {
+		cred = "none (run moatly login otel if the endpoint needs them)"
+	}
+	fmt.Fprintln(out, "\nOpenTelemetry (through moatly's relay)")
+	writeTable(out, [][]string{
+		{"  endpoint", o.Endpoint},
+		{"  signals", strings.Join(o.Signals, ", ")},
+		{"  headers", listOrNone(o.Headers)},
+		{"  capture_content", fmt.Sprint(o.CaptureContent)},
+		{"  credentials", cred},
+	})
 }
 
 // writeMCP は、使える外の MCP の節を書く。
@@ -260,7 +310,7 @@ func (h ConfigHost) keyValue() config.Value {
 const howToChange = `
 To change a value, edit the settings file. Fields that widen the
 sandbox or change whom it trusts (profiles, workdir, remote_approved,
-llm.ca_file, llm.insecure_skip_verify) can be set only there.
+llm.ca_file, llm.insecure_skip_verify, otel) can be set only there.
 `
 
 // AddConfig は、moatly config（効いている設定を見るだけ）を cmd に足す。
@@ -271,8 +321,9 @@ func AddConfig(cmd *cobra.Command, show func(jsonOut bool) error) {
 		Short: "Show the settings in effect and where each comes from (changes nothing)",
 		Long: `Show the settings in effect and where each comes from: default, the settings file,
 or an environment variable. Also shows where the files are, whether the API key
-is saved (never the key itself), and the MCP servers used in every run and whether
-a token is saved for each. Nothing is changed: to change a value, edit the settings file.`,
+is saved (never the key itself), the MCP servers used in every run and whether
+a token is saved for each, and the OpenTelemetry endpoint (otel:) and whether
+credentials are saved for it. Nothing is changed: to change a value, edit the settings file.`,
 		Args: cobra.NoArgs,
 		RunE: func(*cobra.Command, []string) error {
 			return show(jsonOut)

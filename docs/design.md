@@ -172,6 +172,16 @@ Remote MCP servers (Streamable HTTP) go through the same split relay as the LLM 
 - **The agent's settings.** goose gets one `streamable_http` extension per server, with `uri: http://moatly-mcp-<hash>:11434<path>` and empty `headers`. The front relays' names are added to `NO_PROXY`, so the agent connects to them directly, not through the proxy.
 - **Cleanup.** The MCP relays and their volumes follow the same rules as the LLM relay: an MCP front relay is kept while an internal network it is on is in use, and its back relay and volume follow it.
 
+### OpenTelemetry
+
+The agent's OpenTelemetry (goose's spans of LLM calls and tool calls) can be sent to an OTLP/HTTP endpoint, such as a self-hosted Langfuse or a collector, through the same split relay ([ADR 0034](adr/0034-otel-through-the-relay.md)).
+
+- **Settings.** `otel:` in the settings file only: `endpoint` (the OTLP/HTTP base), `headers` (not secret), `signals` (`traces`, `metrics`, `logs`; `traces` by default) and `capture_content` (false by default). Profiles, flags and environment variables cannot set it; writing it there is the approval. The endpoint follows the rules of an MCP URL (`https` outside this machine). `headers` refuses headers that carry a secret, headers the relay sets, and control characters. Without `endpoint`, nothing starts.
+- **Relays.** `<hash>` is the first 12 hex digits of the SHA-256 of the endpoint, `signals=<signals>` and, sorted by name, `header=<name>:<value>`, one per line. The front relay `moatly-otel-<hash>` is the LLM front relay on the agent's internal network, reached under its own name. The back relay `moatly-otelup-<hash>` runs with `LLM_ROLE=otel` on the same network as an LLM back relay for that kind of URL, joined by the volume `moatly-otelsock-<hash>`. The relay's hash joins the destination-set hash as a last line `otel=<hash>`.
+- **What the back relay lets through.** Only `POST` on `/v1/<signal>` for the configured signals, sent to `<endpoint path>/v1/<signal>` on the configured host. It forwards only `Content-Type`, `Content-Encoding` and `Accept`, adds the configured headers and the saved `Authorization`, and refuses bodies over 16 MiB. `Set-Cookie` and `WWW-Authenticate` are dropped from the answer. Each request is logged with its method, path and status only.
+- **The agent's settings.** `OTEL_EXPORTER_OTLP_ENDPOINT=http://moatly-otel-<hash>:11434`, `OTEL_EXPORTER_OTLP_PROTOCOL=http/protobuf`, `OTEL_<SIGNAL>_EXPORTER` (`otlp` or `none`) for each of the three signals, and `OTEL_INSTRUMENTATION_GENAI_CAPTURE_MESSAGE_CONTENT=true` only with `capture_content`. These win over the agent definition's `env`. The front relay's name is added to `NO_PROXY`. goose does not read `TRACEPARENT` from the environment, so moatly does not pass it.
+- **Cleanup.** The same rules as the MCP relays.
+
 ## Container hardening
 
 Every container that moatly starts, including the relays, gets the same arguments. No request can remove them:
@@ -219,6 +229,7 @@ No container gets a capability back. Both LLM relays run as root inside their co
 - The relay reads the key file on every request. `moatly login llm` replaces the file (rename). The relay mounts the folder, not the file, so it sees the new file without being recreated. On the Podman machine on macOS, the VM shows a file replaced by a rename as missing for a few seconds, so for that time the relay sends requests without a key; on Docker Desktop and on Linux it sees the new file at once. The key is not part of any name, hash or label.
 - Some agents refuse to start without an API key variable. For those, the agent definition passes a dummy value; the real key is added by the relay.
 - Secrets are put in place by a person (`moatly login`), not by an agent.
+- **OpenTelemetry credentials** live in `<data dir>/otel/auth` (folder 0700, file 0600) as the whole `Authorization` value: `Basic <base64>` or `Bearer <token>`. Only the OpenTelemetry back relay mounts `<data dir>/otel/`, read-only, at `/run/secrets/otel`, and reads the file on every request; a value that is not one of those two forms is refused with a 500. A person saves it with `moatly login otel` (public key in the open, secret key hidden) or `moatly login otel --bearer` (token hidden), which refuse input that does not come from a terminal. `moatly logout otel` removes it.
 - **MCP tokens** live per URL in `<data dir>/mcp/<hash>/token` (folders 0700, file 0600), where `<hash>` is the MCP relay's hash. Only that server's back relay mounts `<data dir>/mcp/<hash>/`, read-only, at `/run/secrets/mcp`, and reads the token on every request. Without the file it sends no token. A person saves a fixed token with `moatly mcp login <name> --token`, which works like `moatly login llm`; `moatly mcp remove <name>` removes it unless another name uses the same URL. A token belongs to its URL: if the URL in the settings changes, the token is not used. For a server that uses OAuth, moatly on the host writes the access token to the same file (see below).
 
 ## Configuration and profiles
@@ -231,7 +242,7 @@ Settings come from `~/.config/moatly/config.yaml` (or `$XDG_CONFIG_HOME/moatly/`
 
 | Source | Can widen the sandbox? |
 |---|---|
-| `~/.config/moatly/config.yaml` (`profiles`, `workdir`, `llm.remote_approved`, `llm.ca_file`, `llm.insecure_skip_verify`, `mcp`) | Yes. This is the user's own file. `moatly mcp add` writes `mcp` only from a terminal. |
+| `~/.config/moatly/config.yaml` (`profiles`, `workdir`, `llm.remote_approved`, `llm.ca_file`, `llm.insecure_skip_verify`, `mcp`, `otel`) | Yes. This is the user's own file. `moatly mcp add` writes `mcp` only from a terminal. |
 | `-p <profile>`, `--rw` and `--out` on the command line | Yes. The user typed them. |
 | Profiles in `~/.config/moatly/profiles/` | Only when enabled by one of the two above. |
 | Environment variables that set a value | No. `MOATLY_LLM_URL`, `MOATLY_LLM_MODEL`, `MOATLY_LLM_CONTEXT`, `MOATLY_RUNTIME` and `MOATLY_AGENT` override one setting each, and none of them is a field that widens the sandbox. Those fields can be changed only in the settings file. |

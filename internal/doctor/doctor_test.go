@@ -59,12 +59,17 @@ package doctor
 //   [x] サインイン済み（OAuth）なら oauth と期限の目安（W42）
 //   [x] サインインの状態のファイルの権限が広ければ fail（chmod 600、または moatly mcp login <名前>。needs_human）
 //   [x] 期限が切れてリフレッシュトークンも無ければ fail（moatly mcp login <名前>。needs_human）
+//   otel
+//   [x] otel: が無ければ skip "off"
+//   [x] 送り先・このマシンか外か・信号・認証の有無を出す（ok）
+//   [x] 認証のファイルの権限が広ければ fail（chmod 600、または moatly login otel。needs_human）
+//   [x] 設定に問題があれば skip
 //   images
 //   [x] 今の定義で作られていれば ok
 //   [x] 無ければ skip "not built yet (...)"、古ければ skip "out of date (...)"
 //   [x] ランタイムにつながらなければ skip
 //   全体
-//   [x] 9 つを決まった順で返す（2026-12-07 に mcp を足した）
+//   [x] 10 個を決まった順で返す（2026-12-07 に mcp を、2026-12-13 に otel を足した）
 //   [x] fail が 1 つでもあれば ok は false
 //   [x] ランタイムには、読むだけの命令しか送らない（作る・消す・起動しない）
 //   出力
@@ -762,12 +767,12 @@ func TestRun_ランタイムには読むだけの命令しか送らない(t *tes
 	}
 }
 
-func TestRun_9つを決まった順で返す(t *testing.T) {
+func TestRun_10個を決まった順で返す(t *testing.T) {
 	var ids []string
 	for _, c := range Run(newWorld(t).host()).Checks {
 		ids = append(ids, c.ID)
 	}
-	want := "config runtime machine llm model api_key profiles mcp images"
+	want := "config runtime machine llm model api_key profiles mcp otel images"
 	if strings.Join(ids, " ") != want {
 		t.Errorf("ids = %v, want %s", ids, want)
 	}
@@ -948,5 +953,55 @@ func TestRun_ca_fileのファイルが使えなければllmはfailでLLMには�
 		if len(w.isOURLs) != 0 || len(w.getURLs) != 0 {
 			t.Errorf("%s: 確かめ方が決まらないのに LLM に問い合わせた: %v %v", name, w.isOURLs, w.getURLs)
 		}
+	}
+}
+
+func TestRun_otelが無ければotelはskip(t *testing.T) {
+	if c := check(t, Run(newWorld(t).host()), "otel"); c.Status != Skip || c.Detail != "off" {
+		t.Errorf("otel = %+v", c)
+	}
+}
+
+// writeOTelAuth は、OpenTelemetry の認証のファイルを mode で置く。
+func (w *world) writeOTelAuth(t *testing.T, mode os.FileMode) string {
+	t.Helper()
+	p := launch.OTelAuthPath(filepath.Join(w.home, ".local", "share", "moatly"))
+	if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(p, []byte("Basic c2VjcmV0"), mode); err != nil {
+		t.Fatal(err)
+	}
+	return p
+}
+
+func TestRun_otelは送り先と信号と認証の有無を出す(t *testing.T) {
+	w := newWorld(t)
+	w.writeConfig(t, "otel:\n  endpoint: http://localhost:3000/api/public/otel\n  signals: [traces, logs]\n")
+	if c := check(t, Run(w.host()), "otel"); c.Status != OK || c.Detail != "http://localhost:3000/api/public/otel (this machine; traces, logs; no credentials)" {
+		t.Errorf("otel = %+v", c)
+	}
+	w.writeConfig(t, "otel:\n  endpoint: https://otel.example/api/otel\n")
+	w.writeOTelAuth(t, 0o600)
+	if c := check(t, Run(w.host()), "otel"); c.Status != OK || c.Detail != "https://otel.example/api/otel (outside this machine; traces; credentials set)" {
+		t.Errorf("otel = %+v", c)
+	}
+}
+
+func TestRun_OpenTelemetryの認証の権限が広ければotelはfail(t *testing.T) {
+	w := newWorld(t)
+	w.writeConfig(t, "otel:\n  endpoint: http://localhost:4318\n")
+	p := w.writeOTelAuth(t, 0o644)
+	c := check(t, Run(w.host()), "otel")
+	if c.Status != Fail || c.Fix != "chmod 600 "+p+", or save them again with moatly login otel" || !c.NeedsHuman {
+		t.Errorf("otel = %+v", c)
+	}
+}
+
+func TestRun_設定に問題があればotelはskip(t *testing.T) {
+	w := newWorld(t)
+	w.writeConfig(t, "profiles: [nosuch]\notel:\n  endpoint: http://localhost:4318\n")
+	if c := check(t, Run(w.host()), "otel"); c.Status != Skip || !strings.Contains(c.Detail, "config") {
+		t.Errorf("otel = %+v", c)
 	}
 }

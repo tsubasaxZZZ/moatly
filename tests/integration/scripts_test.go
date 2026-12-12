@@ -27,6 +27,7 @@ package integration
 import (
 	"context"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
 	"fmt"
 	"net/http"
@@ -121,6 +122,18 @@ func setupScript(e *testscript.Env) error {
 	e.Setenv("CIMD_STATE", filepath.Join(data, "moatly", "mcp-oauth", ch, "state.json"))
 	e.Setenv("CLIENT_METADATA", mcpauth.ClientMetadataURL)
 	e.Setenv("OAUTH_NET", "moatly-internal-"+setHashMCP("", relayHash("11991", "echo-model:1b"), oh, ch))
+
+	// otel.txtar: OpenTelemetry（偽物の OTLP の受け手 echo-otel を 11987 で、偽物の LLM を 11988 で動かす）
+	th := otelHash("http://localhost:11987/api/public/otel", "traces", "x-langfuse-ingestion-version:4")
+	orh := relayHash("11988", "echo-model:1b")
+	e.Setenv("OTEL_H", th)
+	e.Setenv("OTEL_NET", "moatly-internal-"+setHashOTel("", orh, th))
+	e.Setenv("NOOTEL_NET", "moatly-internal-"+setHash("", orh))
+	e.Setenv("OTEL_AUTH", filepath.Join(data, "moatly", "otel", "auth"))
+	// 認証のファイルの中身（moatly login otel が公開キーと秘密キーから作るものと同じ形）。OTEL_B64 は Basic のあとの部分
+	b64 := base64.StdEncoding.EncodeToString([]byte(fmt.Sprintf("pk-lf-moatly-test:sk-lf-moatly-test-%d", now)))
+	e.Setenv("OTEL_B64", b64)
+	e.Setenv("OTEL_BASIC", "Basic "+b64)
 	return rt.keepStorage(data)
 }
 

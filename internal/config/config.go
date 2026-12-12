@@ -24,6 +24,8 @@ type Config struct {
 	LLM      LLM      `yaml:"llm"`
 	// MCP は、どの起動でも使う外の MCP のサーバー（名前 → URL）。moatly mcp add が書く
 	MCP map[string]MCPServer `yaml:"mcp,omitempty"`
+	// OTel は、エージェントの OpenTelemetry の送り先（設定ファイルだけ）
+	OTel OTel `yaml:"otel,omitempty"`
 }
 
 // LLM は、エージェントがつなぐ OpenAI 互換の API。
@@ -135,6 +137,9 @@ func (c Config) validate() error {
 			// ~ は展開しない。黙って <設定のフォルダ>/~/… を探さない
 			return fmt.Errorf("llm.ca_file must be an absolute path or a path relative to the folder of the settings file (~ is not expanded): %q", c.LLM.CAFile)
 		}
+	}
+	if err := validateOTel(c.OTel); err != nil {
+		return err
 	}
 	return validateMCP(c.MCP)
 }

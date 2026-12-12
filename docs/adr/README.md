@@ -39,6 +39,7 @@ This folder records the design decisions behind moatly: what was decided, why, a
 | 0031 | [With `--rw`, `.git` stays read-only; other files that run later are documented](0031-git-read-only-with-rw.md) | Accepted |
 | 0032 | [TLS for an LLM with a private CA or a self-signed certificate](0032-llm-tls-private-ca-or-self-signed.md) | Accepted |
 | 0033 | [`--out`: a writable folder for results, with the work folder kept read-only](0033-out-folder-for-results.md) | Accepted |
+| 0034 | [The agent's OpenTelemetry goes through the split relay; credentials stay on the relay](0034-otel-through-the-relay.md) | Accepted |
 
 ## Adding an ADR
 

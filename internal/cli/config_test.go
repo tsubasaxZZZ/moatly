@@ -17,9 +17,9 @@ package cli
 //   [x] 使える MCP（設定ファイルと、設定の profiles の分）を、名前・URL・書いてある場所・トークンの有無で出す。無ければ add の案内
 //   [x] --json の mcp は [{"name","url","source","token"}]（無ければ []）
 //   [x] MCP の名前が重なっていれば、MCP の節にその誤りを出す（ほかの値は出す）
-//   [x] OpenTelemetry の送り先（otel:）を、endpoint・signals・headers の名前・capture_content・認証の有無で出す。無ければ設定の案内
+//   [x] OpenTelemetry の送り先（otel:）を、endpoint・capture_content・認証の有無で出す。無ければ設定の案内（signals・headers は削った）
 //   [x] OpenTelemetry の認証は none / set / 権限が広ければ chmod 600 の案内（中身は読まない）
-//   [x] --json の otel は {"endpoint","signals","headers","capture_content","credentials"}（無ければ null）
+//   [x] --json の otel は {"endpoint","capture_content","credentials"}（無ければ null）
 //   - 設定ファイルが正しくなければエラー（config.Effective のエラーをそのまま返す。最初から通るので書かない）
 //   [x] moatly config・moatly config --json はサブコマンドが先に取る（起動しない）
 
@@ -405,13 +405,10 @@ func TestShowConfig_名前の長い行でも名前と値のあいだを空ける
 
 func TestShowConfig_OpenTelemetryの送り先と認証の有無を出す(t *testing.T) {
 	h := configHost(t)
-	put(t, h, ".config/moatly/config.yaml", "otel:\n  endpoint: http://localhost:3000/api/public/otel\n  signals: [traces, logs]\n"+
-		"  headers:\n    x-langfuse-ingestion-version: \"4\"\n", 0o600)
+	put(t, h, ".config/moatly/config.yaml", "otel:\n  endpoint: http://localhost:3000/api/public/otel\n", 0o600)
 	out := showConfig(t, h)
 	want := "\nOpenTelemetry (through moatly's relay)\n" +
 		"  endpoint          http://localhost:3000/api/public/otel\n" +
-		"  signals           traces, logs\n" +
-		"  headers           x-langfuse-ingestion-version\n" +
 		"  capture_content   false\n" +
 		"  credentials       none (run moatly login otel if the endpoint needs them)\n"
 	if !strings.Contains(out, want) {
@@ -443,7 +440,7 @@ func TestShowConfig_jsonのotelは送り先と認証の有無で無ければnull
 	if err := json.Unmarshal([]byte(out.String()), &got); err != nil {
 		t.Fatal(err)
 	}
-	want := map[string]any{"endpoint": "http://localhost:4318", "signals": []any{"traces"}, "headers": []any{}, "capture_content": true, "credentials": "none"}
+	want := map[string]any{"endpoint": "http://localhost:4318", "capture_content": true, "credentials": "none"}
 	if !reflect.DeepEqual(got.OTel, want) {
 		t.Errorf("otel = %v, want %v", got.OTel, want)
 	}

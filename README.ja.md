@@ -67,8 +67,7 @@ moatly は、エージェント（デフォルトは goose）をコンテナの�
 | `moatly-llm-<llm>` | 前の中継コンテナ。エージェントからは `moatly-llm` という名前でアクセスします。内部ネットワークだけにつながり、外部への経路も API キーも持ちません。受けた接続を、unix ソケットを通して後ろの中継コンテナに渡します。LLM ごとに 1 つ作られます |
 | `moatly-llmup-<llm>` | LLM への後ろの中継コンテナ（Go で書いた小さなプログラム。イメージは前の中継コンテナと同じ）。チャットとモデル一覧の API だけを通し、`model` を設定値に置き換え、LLM のサーバーに外部のリソースを取得させるリクエストを拒否します。API キーを参照できるのはこのコンテナだけです。待ち受けるのは unix ソケット（ボリューム `moatly-llmsock-<llm>` の中）だけで、TCP のポートは開けず、内部ネットワークにもつながりません。LLM ごとに 1 つ作られます |
 | `moatly-proxy-<hash>` | tinyproxy。有効なプロファイルに書かれた `host:443` の接続先だけを通します。プロファイルがなければ何も通しません。接続先の組み合わせごとに 1 つ作られます |
-| `moatly-mcp-<mcp>`、`moatly-mcpup-<mcp>` | 追加した MCP サーバーへの前と後ろの中継コンテナ（[MCP サーバー](#mcp-サーバー)を参照）。イメージも前と後ろの分け方も LLM の中継コンテナと同じで、MCP サーバーのトークンを参照できるのは後ろの中継コンテナだけです。MCP サーバーの URL ごとに 1 組作られ、その MCP サーバーを使うエージェントが動いているあいだだけ存在します |
-| `moatly-otel-<otel>`、`moatly-otelup-<otel>` | OpenTelemetry の送り先への前と後ろの中継コンテナ（[OpenTelemetry（Langfuse）](#opentelemetrylangfuse)を参照）。イメージも前と後ろの分け方も同じで、送り先の認証を参照できるのは後ろの中継コンテナだけです。`otel:` を設定したときだけ、エージェントが動いているあいだ存在します |
+| `moatly-svc-<svc>`、`moatly-svcup-<svc>` | 追加した MCP サーバー（[MCP サーバー](#mcp-サーバー)を参照）または OpenTelemetry の送り先（[OpenTelemetry（Langfuse）](#opentelemetrylangfuse)を参照）への前と後ろの中継コンテナ。イメージも前と後ろの分け方も LLM の中継コンテナと同じで、MCP サーバーのトークンや送り先の認証を参照できるのは後ろの中継コンテナだけです。何を通すかは、種類ごとに moatly のコードで決まっています。MCP サーバーの URL ごとに 1 組、`otel:` を設定したときはもう 1 組作られ、それを使うエージェントが動いているあいだだけ存在します |
 
 moatly は、エージェントの起動時にネットワークと中継コンテナを作成し、エージェントの終了時に、そのうちほかの実行中のエージェントが使っていないものを削除します。イメージ（`localhost/moatly-agent`、`localhost/moatly-llm`、`localhost/moatly-proxy`）は初回の起動時にビルドし、使われなくなったものは削除します（「使い方」を参照）。
 
@@ -86,10 +85,10 @@ moatly は、エージェントの起動時にネットワークと中継コン�
 | LLM のサーバーに外部のリソースを取得させること: `data:` 以外の `image_url`、`file` などのコンテンツパーツ、`web_search_options`、`plugins`、`models`、type が `function` 以外の `tools` | ❌ 400 |
 | インターネット（プロファイルなし） | ❌ |
 | 有効なプロファイルにある接続先への HTTPS（443 番ポート） | ✅ |
-| `moatly-mcp-<mcp>` 経由の、追加した MCP サーバー: URL のパスへの `POST`、`GET`、`DELETE` | ✅ |
+| `moatly-svc-<svc>` 経由の、追加した MCP サーバー: URL のパスへの `POST`、`GET`、`DELETE` | ✅ |
 | MCP の中継コンテナ経由のほかのパスやホスト、MCP の中継コンテナをプロキシとして使うこと | ❌ 403 |
 | MCP サーバーのトークンやリフレッシュトークン、MCP サーバーへのサインイン（MCP サーバーが返す 401 は、`moatly mcp login` を案内する 502 に置き換えられる） | ❌ |
-| `moatly-otel-<otel>` 経由の、OpenTelemetry の送り先（`otel:`）: 設定した信号の `/v1/<信号>` への `POST` | ✅ |
+| `moatly-svc-<svc>` 経由の、OpenTelemetry の送り先（`otel:`）: `/v1/traces` への `POST` | ✅ |
 | OpenTelemetry の中継コンテナ経由のほかのパスやメソッド、送り先の認証 | ❌ |
 | ほかのドメイン、似せたドメイン、平文の HTTP、443 以外のポート | ❌ |
 | IP アドレスを直接指定した接続、外部の DNS での名前解決 | ❌ 経路がない |
@@ -488,7 +487,7 @@ If it needs a token, save it with: moatly mcp login docs --token
   ```
 
 - 名前に使えるのは `a-z`、`0-9`、`-` です（`developer` は goose が使うので使えません）。同じ名前が、同時に有効な 2 か所に書かれている場合、moatly はどこで重なっているかを表示して起動を停止します。このマシンの外の URL は `https` だけを使えます。ユーザー名、クエリ、`#` は書けません。
-- エージェントは MCP サーバーに直接接続しません。moatly は goose の設定に `http://moatly-mcp-<mcp>:11434<パス>` として MCP サーバーを書き込みます。前の中継コンテナは受けた接続を後ろの中継コンテナ `moatly-mcpup-<mcp>` に渡し、後ろの中継コンテナは、URL のパスへの `POST`、`GET`、`DELETE` と、MCP に必要なヘッダーだけを MCP サーバーに送ります。Server-Sent Events は届いた順にそのまま渡します。MCP サーバーは、プロファイルの `egress` には追加しません。
+- エージェントは MCP サーバーに直接接続しません。moatly は goose の設定に `http://moatly-svc-<svc>:11434<パス>` として MCP サーバーを書き込みます。前の中継コンテナは受けた接続を後ろの中継コンテナ `moatly-svcup-<svc>` に渡し、後ろの中継コンテナは、URL のパスへの `POST`、`GET`、`DELETE` と、MCP に必要なヘッダーだけを MCP サーバーに送ります。Server-Sent Events は届いた順にそのまま渡します。MCP サーバーは、プロファイルの `egress` には追加しません。
 - MCP サーバーに固定のトークン（API キーや個人用アクセストークン）が必要な場合は、保存します。
 
   ```
@@ -530,9 +529,6 @@ If it needs a token, save it with: moatly mcp login docs --token
    # ~/.config/moatly/config.yaml
    otel:
      endpoint: http://localhost:3000/api/public/otel   # OTLP/HTTP の基点。goose が /v1/traces を足す
-     headers:                                          # 任意。秘密は書かない
-       x-langfuse-ingestion-version: "4"
-     signals: [traces]                                 # 任意。traces（デフォルト）、metrics、logs
      capture_content: false                            # 任意。下の注意を参照
    ```
 
@@ -552,11 +548,11 @@ If it needs a token, save it with: moatly mcp login docs --token
 詳細:
 
 - `otel:` は設定ファイルにだけ書けます。プロファイル、フラグ、環境変数では設定できません。設定ファイルに書くことが、その送り先へ trace を送ることの承認になります。`endpoint` がなければ、moatly は何も起動せず、エージェントにも何も渡しません。
-- 送り先の決まりは MCP サーバーの URL と同じです。このマシンの外なら `https` が必要で、ユーザー名、クエリ、`#` は使えません。`headers` には認証を書けません（`Authorization`、`Cookie`、`X-Api-Key` などは拒否します）。認証は `moatly login otel` で保存します。
+- 送り先の決まりは MCP サーバーの URL と同じです。このマシンの外なら `https` が必要で、ユーザー名、クエリ、`#` は使えません。認証は設定ファイルには書かず、`moatly login otel` で保存します。送るのは traces だけで（metrics と logs は送りません）、ほかのヘッダーは付けられません。v0.4.0 の `headers` と `signals` は削除しました。これらが残っている設定ファイルはエラーになります。
 - `moatly login otel` は Basic 認証（Langfuse が使う `Basic base64(<公開キー>:<秘密キー>)`）を保存します。Bearer トークンを受け付ける送り先には `moatly login otel --bearer` を使います。認証のいらない送り先（このマシンのコレクターなど）は、login しなくても使えます。どちらも `moatly login llm` と同じく、ターミナルでだけ動きます。`moatly logout otel` で保存した値を削除できます。
-- エージェントには `OTEL_EXPORTER_OTLP_ENDPOINT=http://moatly-otel-<hash>:11434`、`OTEL_EXPORTER_OTLP_PROTOCOL=http/protobuf`、信号ごとの `OTEL_<信号>_EXPORTER`（`signals` にないものは `none`）を渡します。後ろの中継コンテナ `moatly-otelup-<hash>` は、設定した信号の `/v1/<信号>` への `POST` だけを `<endpoint>/v1/<信号>` に送ります。エージェントの `Authorization` は破棄し、設定の `headers` と保存した認証を付けます。16 MiB を超える本文は拒否します。OTLP は HTTP だけで、gRPC は使えません。
+- エージェントには `OTEL_EXPORTER_OTLP_ENDPOINT=http://moatly-svc-<svc>:11434`、`OTEL_EXPORTER_OTLP_PROTOCOL=http/protobuf`、`OTEL_TRACES_EXPORTER=otlp` を渡し、`OTEL_METRICS_EXPORTER` と `OTEL_LOGS_EXPORTER` は `none` にします。後ろの中継コンテナ `moatly-svcup-<svc>` は、`/v1/traces` への `POST` だけを `<endpoint>/v1/traces` に送ります。エージェントの `Authorization` とほかのヘッダーは破棄し、保存した認証を付けます。16 MiB を超える本文は拒否します。OTLP は HTTP だけで、gRPC は使えません。
 - **trace はサンドボックスの外へデータを運びます。** `capture_content: true` にすると `OTEL_INSTRUMENTATION_GENAI_CAPTURE_MESSAGE_CONTENT=true` を渡し、LLM とのやりとりの中身や、ツールの引数と結果も span に入ります。`false` のままでも、goose は一部の古い項目に、ユーザーの入力（`user_message`、`trace_input`）、応答（`trace_output`）、ツールの引数（`input`）を入れます。エージェントが読むデータを任せてよい送り先にだけ送ってください。
-- `moatly config` は、送り先、信号、ヘッダーの名前、認証を保存したかどうかを表示します（認証そのものは表示しません）。`moatly doctor` もこれらを確認します。
+- `moatly config` は、送り先、`capture_content`、認証を保存したかどうかを表示します（認証そのものは表示しません）。`moatly doctor` もこれらを確認します。
 
 ## エージェントの追加
 

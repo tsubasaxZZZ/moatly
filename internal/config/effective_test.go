@@ -133,7 +133,7 @@ func TestEffective_ca_fileは絶対パスにして出し出どころは設定フ
 }
 
 func TestEffective_otelのある設定ファイルも読める(t *testing.T) {
-	p := writeConfig(t, "otel:\n  endpoint: http://localhost:4318\n  signals: [traces]\n")
+	p := writeConfig(t, "otel:\n  endpoint: http://localhost:4318\n  capture_content: true\n")
 	if _, err := Effective(p, noEnv); err != nil {
 		t.Fatal(err)
 	}

@@ -106,28 +106,33 @@ func setupScript(e *testscript.Env) error {
 	mh, lh := sha12("http://localhost:11997/mcp"), sha12("http://localhost:11995/mcp")
 	e.Setenv("MCP_H", mh)
 	e.Setenv("LOCKED_H", lh)
+	ms, ls := svcHash("mcp", "http://localhost:11997/mcp"), svcHash("mcp", "http://localhost:11995/mcp")
+	e.Setenv("MCP_SVC", ms)
+	e.Setenv("LOCKED_SVC", ls)
 	e.Setenv("MCP_TOKEN", filepath.Join(data, "moatly", "mcp", mh, "token"))
 	e.Setenv("MCP_SECRET", fmt.Sprintf("mcp-moatly-test-%d", now))
-	e.Setenv("MCP_NET", "moatly-internal-"+setHashMCP("", relayHash("11996", "echo-model:1b"), mh, lh))
+	e.Setenv("MCP_NET", "moatly-internal-"+setHashSvc("", relayHash("11996", "echo-model:1b"), ms, ls))
 
 	// oauth.txtar: 外の MCP の OAuth（偽の認可サーバーも演じる echo-mcp -oauth を 11993 と 11990 で、偽物の LLM を 11991 で動かす）
 	oh := sha12("http://localhost:11993/mcp")
 	e.Setenv("OAUTH_H", oh)
+	e.Setenv("OAUTH_SVC", svcHash("mcp", "http://localhost:11993/mcp"))
 	e.Setenv("OAUTH_PREFIX", fmt.Sprintf("moatly-oauth-test-%d", now))
 	e.Setenv("OAUTH_TOKEN", filepath.Join(data, "moatly", "mcp", oh, "token"))
 	e.Setenv("OAUTH_STATE", filepath.Join(data, "moatly", "mcp-oauth", oh, "state.json"))
 	// cimd（11990）は Client ID Metadata Document だけを受ける
 	ch := sha12("http://localhost:11990/mcp")
 	e.Setenv("CIMD_H", ch)
+	e.Setenv("CIMD_SVC", svcHash("mcp", "http://localhost:11990/mcp"))
 	e.Setenv("CIMD_STATE", filepath.Join(data, "moatly", "mcp-oauth", ch, "state.json"))
 	e.Setenv("CLIENT_METADATA", mcpauth.ClientMetadataURL)
-	e.Setenv("OAUTH_NET", "moatly-internal-"+setHashMCP("", relayHash("11991", "echo-model:1b"), oh, ch))
+	e.Setenv("OAUTH_NET", "moatly-internal-"+setHashSvc("", relayHash("11991", "echo-model:1b"), svcHash("mcp", "http://localhost:11993/mcp"), svcHash("mcp", "http://localhost:11990/mcp")))
 
 	// otel.txtar: OpenTelemetry（偽物の OTLP の受け手 echo-otel を 11987 で、偽物の LLM を 11988 で動かす）
-	th := otelHash("http://localhost:11987/api/public/otel", "traces", "x-langfuse-ingestion-version:4")
+	th := svcHash("otel", "http://localhost:11987/api/public/otel")
 	orh := relayHash("11988", "echo-model:1b")
 	e.Setenv("OTEL_H", th)
-	e.Setenv("OTEL_NET", "moatly-internal-"+setHashOTel("", orh, th))
+	e.Setenv("OTEL_NET", "moatly-internal-"+setHashSvc("", orh, th))
 	e.Setenv("NOOTEL_NET", "moatly-internal-"+setHash("", orh))
 	e.Setenv("OTEL_AUTH", filepath.Join(data, "moatly", "otel", "auth"))
 	// 認証のファイルの中身（moatly login otel が公開キーと秘密キーから作るものと同じ形）。OTEL_B64 は Basic のあとの部分

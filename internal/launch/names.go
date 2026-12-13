@@ -42,32 +42,31 @@ const (
 	// relayBackPrefix・relaySocketPrefix は、後ろの中継と、前と後ろをつなぐソケットのボリューム（relayPrefix の形には当たらない）
 	relayBackPrefix   = "moatly-llmup-"
 	relaySocketPrefix = "moatly-llmsock-"
-	// mcpPrefix・mcpBackPrefix・mcpSocketPrefix は、外の MCP の前と後ろの中継と、そのソケットのボリューム（MCP の URL ごと）
-	mcpPrefix       = "moatly-mcp-"
-	mcpBackPrefix   = "moatly-mcpup-"
-	mcpSocketPrefix = "moatly-mcpsock-"
-	// otelPrefix・otelBackPrefix・otelSocketPrefix は、OpenTelemetry の前と後ろの中継と、そのソケットのボリューム（設定の中身ごと）
-	otelPrefix       = "moatly-otel-"
-	otelBackPrefix   = "moatly-otelup-"
-	otelSocketPrefix = "moatly-otelsock-"
+	// svcPrefix・svcBackPrefix・svcSocketPrefix は、外の MCP・OpenTelemetry の前と後ろの中継と、そのソケットのボリューム
+	// （種類と URL ごと。ServiceHash）
+	svcPrefix       = "moatly-svc-"
+	svcBackPrefix   = "moatly-svcup-"
+	svcSocketPrefix = "moatly-svcsock-"
+	// legacyMCP*・legacyOTel* は、v0.4.0 以前の外の MCP・OpenTelemetry の中継の名前（片付けだけで見る。新しい起動では作らない）
+	legacyMCPPrefix        = "moatly-mcp-"
+	legacyMCPBackPrefix    = "moatly-mcpup-"
+	legacyMCPSocketPrefix  = "moatly-mcpsock-"
+	legacyOTelPrefix       = "moatly-otel-"
+	legacyOTelBackPrefix   = "moatly-otelup-"
+	legacyOTelSocketPrefix = "moatly-otelsock-"
 	// legacyInternal は、前の版の（組み合わせで分けない）内側のネットワーク。新しい起動では使わない。
 	legacyInternal = "moatly-internal"
 )
 
-// SetHash は、宛先の組み合わせ（egress の一覧）と LLM の中継（relay は Relay.Hash）のハッシュ（12 桁の 16 進）。
+// SetHash は、宛先の組み合わせ（egress の一覧）と LLM の中継（relay は Relay.Hash）と、外の MCP・OpenTelemetry の中継
+// （svc は ServiceRelay.Hash）のハッシュ（12 桁の 16 進）。
 // プロファイルの名前ではなく宛先の中身で決める。小文字に揃えて並べ、重複を除いてから作るので、
 // 書き方や順が違っても宛先が同じなら同じネットワークと proxy を使う。
 // 中継を混ぜるので、1 つの内側のネットワークにつながる中継は 1 つに決まる（別名 moatly-llm が 1 つに決まる）。
-// 式: 並べた宛先の行のあとに relay=<relay> の行と、並べた mcp=<MCP のハッシュ> の行（MCP が無ければ無し）を足し、
+// MCP・OpenTelemetry の中継も混ぜるので、それを使わない起動のエージェントが、ほかの起動の中継に届かない。
+// 式: 並べた宛先の行のあとに relay=<relay> の行と、並べて重複を除いた svc=<中継のハッシュ> の行（無ければ無し）を足し、
 // 改行でつないだものの SHA-256 の先頭 12 桁（tests/integration/main_test.go も同じ式）。
-func SetHash(egress []string, relay string, mcp ...string) string {
-	return SetHashOTel(egress, relay, "", mcp...)
-}
-
-// SetHashOTel は、SetHash に OpenTelemetry の中継（otel は OTelRelay.Hash。無ければ空）も混ぜたもの。
-// otel があれば、SetHash の行のあとに otel=<otel> の行を足す（無ければ SetHash と同じ。前の版と同じ名前のまま）。
-// OTel を使わない起動のエージェントが、ほかの起動の OTel の中継に届かないように。
-func SetHashOTel(egress []string, relay, otel string, mcp ...string) string {
+func SetHash(egress []string, relay string, svc ...string) string {
 	set := make([]string, 0, len(egress))
 	for _, e := range egress {
 		e = strings.ToLower(e)
@@ -77,14 +76,10 @@ func SetHashOTel(egress []string, relay, otel string, mcp ...string) string {
 	}
 	sort.Strings(set)
 	set = append(set, "relay="+relay)
-	// 外の MCP の中継（MCPHash）も混ぜる。MCP を使わない起動のエージェントが、ほかの起動の MCP の中継に届かないように
-	mcps := slices.Clone(mcp)
-	sort.Strings(mcps)
-	for _, m := range slices.Compact(mcps) {
-		set = append(set, "mcp="+m)
-	}
-	if otel != "" {
-		set = append(set, "otel="+otel)
+	svcs := slices.Clone(svc)
+	sort.Strings(svcs)
+	for _, h := range slices.Compact(svcs) {
+		set = append(set, "svc="+h)
 	}
 	sum := sha256.Sum256([]byte(strings.Join(set, "\n")))
 	return hex.EncodeToString(sum[:])[:12]

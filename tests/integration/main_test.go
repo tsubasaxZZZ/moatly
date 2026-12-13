@@ -242,36 +242,21 @@ func setHash(dests, relay string) string {
 	return sha12(dests + "\nrelay=" + relay)
 }
 
-// setHashMCP: 外の MCP のある組み合わせのハッシュ（setHash の行のあとに、並べた mcp=<MCP の URL のハッシュ> の行。launch.SetHash と同じ）
-func setHashMCP(dests, relay string, mcp ...string) string {
-	sort.Strings(mcp)
+// svcHash: 外の MCP・OpenTelemetry の中継のハッシュ（種類の行と URL の行。launch.ServiceHash と同じ）
+func svcHash(kind, url string) string { return sha12(kind + "\n" + url) }
+
+// setHashSvc: 外の MCP・OpenTelemetry の中継のある組み合わせのハッシュ（setHash の行のあとに、並べた svc=<中継のハッシュ> の行。
+// launch.SetHash と同じ）
+func setHashSvc(dests, relay string, svc ...string) string {
+	sort.Strings(svc)
 	lines := "relay=" + relay
 	if dests != "" {
 		lines = dests + "\n" + lines
 	}
-	for _, m := range mcp {
-		lines += "\nmcp=" + m
+	for _, h := range svc {
+		lines += "\nsvc=" + h
 	}
 	return sha12(lines)
-}
-
-// otelHash: OpenTelemetry の中継のハッシュ（URL・signals=<カンマでつないだもの>・名前の順の header=<名前>:<値> の行。
-// launch.OTelRelay.Hash と同じ）。headers は「名前:値」の形で、名前の順に渡す
-func otelHash(url, signals string, headers ...string) string {
-	lines := url + "\nsignals=" + signals
-	for _, h := range headers {
-		lines += "\nheader=" + h
-	}
-	return sha12(lines)
-}
-
-// setHashOTel: OpenTelemetry の中継のある組み合わせのハッシュ（setHash の行のあとに otel=<中継のハッシュ> の行。launch.SetHashOTel と同じ）
-func setHashOTel(dests, relay, otel string) string {
-	lines := "relay=" + relay
-	if dests != "" {
-		lines = dests + "\n" + lines
-	}
-	return sha12(lines + "\notel=" + otel)
 }
 
 // waitFor は cond が真になるまで、間隔 interval で最大 limit だけ待つ。

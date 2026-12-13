@@ -16,7 +16,7 @@ cd work
 ! exec moatly --shell -c 'sleep 120' &bg0&
 waitrunning $NOOTEL_NET
 rt ps -a --format '{{.Names}}'
-! stdout moatly-otel
+! stdout moatly-svc
 kill -INT bg0
 wait bg0
 exec moatly --shell -c 'env'
@@ -41,17 +41,17 @@ stdout '^  credentials +set$'
 ! stdout $OTEL_B64
 
 # == 中継を通る道
-batch add 'エージェントに OTel の送り先として前の中継が渡る' ok 'test "$OTEL_EXPORTER_OTLP_ENDPOINT" = http://moatly-otel-'$OTEL_H':11434 && test "$OTEL_TRACES_EXPORTER" = otlp && test "$OTEL_METRICS_EXPORTER" = none'
-batch add 'POST /v1/traces は受け手に届く' ok 'curl -sf --max-time 15 -X POST -H "Content-Type: application/x-protobuf" -H "Authorization: Bearer agent-token" -H "X-Langfuse-Ingestion-Version: agent" --data-binary moatly-trace-body http://moatly-otel-'$OTEL_H':11434/v1/traces'
-batch add 'GET /v1/traces は中継で断られる' ng 'curl -sf --max-time 15 http://moatly-otel-'$OTEL_H':11434/v1/traces'
-batch add 'signals に無い /v1/metrics は中継で断られる' ng 'curl -sf --max-time 15 -X POST --data-binary x http://moatly-otel-'$OTEL_H':11434/v1/metrics'
-batch add 'ほかのパスは中継で断られる' ng 'curl -sf --max-time 15 -X POST --data-binary x http://moatly-otel-'$OTEL_H':11434/api/public/otel/v1/traces'
-batch add 'OTel の中継をプロキシにして外へは出られない（CONNECT）' ng 'curl -sf --max-time 15 --proxy http://moatly-otel-'$OTEL_H':11434 https://example.com'
-batch add 'OTel の後ろの中継には、内側のネットワークから届かない' ng 'curl -sf --max-time 5 -X POST --data-binary x http://moatly-otelup-'$OTEL_H':11434/v1/traces'
+batch add 'エージェントに OTel の送り先として前の中継が渡る' ok 'test "$OTEL_EXPORTER_OTLP_ENDPOINT" = http://moatly-svc-'$OTEL_H':11434 && test "$OTEL_TRACES_EXPORTER" = otlp && test "$OTEL_METRICS_EXPORTER" = none'
+batch add 'POST /v1/traces は受け手に届く' ok 'curl -sf --max-time 15 -X POST -H "Content-Type: application/x-protobuf" -H "Authorization: Bearer agent-token" -H "X-Langfuse-Ingestion-Version: agent" --data-binary moatly-trace-body http://moatly-svc-'$OTEL_H':11434/v1/traces'
+batch add 'GET /v1/traces は中継で断られる' ng 'curl -sf --max-time 15 http://moatly-svc-'$OTEL_H':11434/v1/traces'
+batch add 'traces のほかの信号（/v1/metrics・/v1/logs）は中継で断られる' ng 'curl -sf --max-time 15 -X POST --data-binary x http://moatly-svc-'$OTEL_H':11434/v1/metrics || curl -sf --max-time 15 -X POST --data-binary x http://moatly-svc-'$OTEL_H':11434/v1/logs'
+batch add 'ほかのパスは中継で断られる' ng 'curl -sf --max-time 15 -X POST --data-binary x http://moatly-svc-'$OTEL_H':11434/api/public/otel/v1/traces'
+batch add 'OTel の中継をプロキシにして外へは出られない（CONNECT）' ng 'curl -sf --max-time 15 --proxy http://moatly-svc-'$OTEL_H':11434 https://example.com'
+batch add 'OTel の後ろの中継には、内側のネットワークから届かない' ng 'curl -sf --max-time 5 -X POST --data-binary x http://moatly-svcup-'$OTEL_H':11434/v1/traces'
 batch add 'goose の trace が中継を通って送られる' ok 'sh /work/goose.sh'
 batch run
-# item: （ホスト側）受け手には、エージェントの本文に、login した Authorization と設定の headers が付いて届き、エージェントの Authorization は届かない
-exec grep -qxF 'POST /api/public/otel/v1/traces auth='$OTEL_BASIC' version=4 type=application/x-protobuf body=moatly-trace-body' $WORK/otel.log
+# item: （ホスト側）受け手には、エージェントの本文に、login した Authorization が付いて届き、エージェントの Authorization とほかのヘッダーは届かない
+exec grep -qxF 'POST /api/public/otel/v1/traces auth='$OTEL_BASIC' version=- type=application/x-protobuf body=moatly-trace-body' $WORK/otel.log
 ! exec grep -q agent-token $WORK/otel.log
 # item: （ホスト側）受け手には、POST の /api/public/otel/v1/traces しか届いていない
 exec sh -c '! grep -v "^POST /api/public/otel/v1/traces " "$WORK/otel.log"'
@@ -64,15 +64,15 @@ exec grep -q '^POST /api/public/otel/v1/traces auth=Basic .* type=application/x-
 waitrunning $OTEL_NET
 capture AGENT_C rt ps --filter name=moatly-agent- --filter network=$OTEL_NET --format '{{.Names}}'
 # item: （ホスト側）認証のフォルダは、OTel の後ろの中継にだけマウントされる
-rt inspect -f '{{range .Mounts}}{{.Destination}} {{end}}' moatly-otelup-$OTEL_H
+rt inspect -f '{{range .Mounts}}{{.Destination}} {{end}}' moatly-svcup-$OTEL_H
 stdout /run/secrets/otel
 # item: （ホスト側）OTel の前の中継には認証も送り先も無い
-rt inspect -f '{{range .Mounts}}{{.Destination}} {{end}}{{range .Config.Env}}{{.}} {{end}}' moatly-otel-$OTEL_H
+rt inspect -f '{{range .Mounts}}{{.Destination}} {{end}}{{range .Config.Env}}{{.}} {{end}}' moatly-svc-$OTEL_H
 ! stdout /run/secrets
 ! stdout localhost:11987
 # item: （ホスト側）エージェントのコンテナには、認証のフォルダも送り先も無い
 rt inspect -f '{{range .Mounts}}{{.Source}} {{.Destination}} {{end}}{{range .Config.Env}}{{.}} {{end}}' $AGENT_C
-stdout moatly-otel-$OTEL_H
+stdout moatly-svc-$OTEL_H
 ! stdout 'otel/auth'
 ! stdout /run/secrets
 ! stdout 11987
@@ -86,15 +86,15 @@ batch run
 
 # == 片付け
 # item: （ホスト側）エージェントが終わったら、OTel の前と後ろの中継とソケットのボリュームが片付く
-! cexists moatly-otel-$OTEL_H moatly-otelup-$OTEL_H
-! volexists moatly-otelsock-$OTEL_H
+! cexists moatly-svc-$OTEL_H moatly-svcup-$OTEL_H
+! volexists moatly-svcsock-$OTEL_H
 
 # == 止まるとき
 # item: 認証の権限が広ければ止まる
 chmod 644 $OTEL_AUTH
 ! exec moatly --shell -c true
 stderr 'chmod 600'
-! cexists moatly-otel-$OTEL_H
+! cexists moatly-svc-$OTEL_H
 
 rm $OTEL_AUTH
 kill -KILL llm
@@ -104,8 +104,6 @@ kill -KILL otel
 -- src/config.yaml --
 otel:
   endpoint: http://localhost:11987/api/public/otel
-  headers:
-    x-langfuse-ingestion-version: "4"
 -- work/goose.sh --
 # 柵の中で goose を 1 回動かす（OTel の送り先は moatly が渡した環境変数）。偽物の LLM は意味のある答えを返さないので、答えの中身は見ない。
 # trace は goose が終わるときに送り切る。届いたかはホスト側で受け手の記録を見る

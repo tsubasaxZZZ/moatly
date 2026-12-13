@@ -61,7 +61,7 @@ package doctor
 //   [x] 期限が切れてリフレッシュトークンも無ければ fail（moatly mcp login <名前>。needs_human）
 //   otel
 //   [x] otel: が無ければ skip "off"
-//   [x] 送り先・このマシンか外か・信号・認証の有無を出す（ok）
+//   [x] 送り先・このマシンか外か・認証の有無を出す（ok。信号は traces だけに固定したので出さない）
 //   [x] 認証のファイルの権限が広ければ fail（chmod 600、または moatly login otel。needs_human）
 //   [x] 設定に問題があれば skip
 //   images
@@ -975,15 +975,15 @@ func (w *world) writeOTelAuth(t *testing.T, mode os.FileMode) string {
 	return p
 }
 
-func TestRun_otelは送り先と信号と認証の有無を出す(t *testing.T) {
+func TestRun_otelは送り先と認証の有無を出す(t *testing.T) {
 	w := newWorld(t)
-	w.writeConfig(t, "otel:\n  endpoint: http://localhost:3000/api/public/otel\n  signals: [traces, logs]\n")
-	if c := check(t, Run(w.host()), "otel"); c.Status != OK || c.Detail != "http://localhost:3000/api/public/otel (this machine; traces, logs; no credentials)" {
+	w.writeConfig(t, "otel:\n  endpoint: http://localhost:3000/api/public/otel\n")
+	if c := check(t, Run(w.host()), "otel"); c.Status != OK || c.Detail != "http://localhost:3000/api/public/otel (this machine; no credentials)" {
 		t.Errorf("otel = %+v", c)
 	}
 	w.writeConfig(t, "otel:\n  endpoint: https://otel.example/api/otel\n")
 	w.writeOTelAuth(t, 0o600)
-	if c := check(t, Run(w.host()), "otel"); c.Status != OK || c.Detail != "https://otel.example/api/otel (outside this machine; traces; credentials set)" {
+	if c := check(t, Run(w.host()), "otel"); c.Status != OK || c.Detail != "https://otel.example/api/otel (outside this machine; credentials set)" {
 		t.Errorf("otel = %+v", c)
 	}
 }

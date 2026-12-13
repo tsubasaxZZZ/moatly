@@ -1,7 +1,6 @@
 package main
 
 import (
-	"encoding/json"
 	"fmt"
 	"log"
 	"net"
@@ -14,10 +13,6 @@ import (
 // KeyFile は、API キーの場所（後ろの中継だけ）。moatly はキーのフォルダを /run/secrets/llm に読み取り専用でマウントする
 // （internal/launch の KeyDirTarget）。フォルダごとなので、キーを置き直しても次の要求から新しいキーを読む。
 const KeyFile = "/run/secrets/llm/key"
-
-// TokenFile は、MCP のトークンの場所（LLM_ROLE=mcp だけ）。moatly は <data>/mcp/<URL のハッシュ>/ を
-// /run/secrets/mcp に読み取り専用でマウントする（internal/launch の MCPTokenTarget）。要求のたびに読む。
-const TokenFile = "/run/secrets/mcp/token"
 
 // SocketFile は、前と後ろの中継をつなぐソケット。moatly は、このフォルダに上流ごとの名前付きボリュームをマウントする
 // （後ろは書き込み可、前は読み取り専用。internal/launch の relaySocketDir と同じ場所）。
@@ -72,70 +67,40 @@ func configFromEnv(lookup func(string) (string, bool)) (Config, error) {
 	return cfg, nil
 }
 
-// mcpConfigFromEnv は、MCP の後ろの中継の設定を環境変数から作る。
+// serviceConfigFromEnv は、MCP と OpenTelemetry の後ろの中継（LLM_ROLE=service）の設定を環境変数から作る。
+// 渡すのは種類と宛先だけ。何を通すか・鍵の付け方は、種類ごとの規則（service.go の policies）で決まる。
 //
-//	MCP_NAME         moatly の設定での名前（401 のときの案内に使う）
-//	MCP_UPSTREAM     宛先の scheme://host:port
-//	MCP_HOST_HEADER  宛先に送る Host ヘッダー
-//	MCP_PATH         通すパス（設定の URL のパス）
-func mcpConfigFromEnv(lookup func(string) (string, bool)) (MCPConfig, error) {
-	cfg := MCPConfig{TokenFile: TokenFile}
-	for _, f := range []struct {
-		name string
-		to   *string
-	}{
-		{"MCP_NAME", &cfg.Name},
-		{"MCP_UPSTREAM", &cfg.Upstream},
-		{"MCP_HOST_HEADER", &cfg.HostHeader},
-		{"MCP_PATH", &cfg.Path},
-	} {
-		v, ok := lookup(f.name)
-		if !ok || v == "" {
-			return MCPConfig{}, fmt.Errorf("%s is not set", f.name)
-		}
-		*f.to = v
+//	SVC_KIND         種類（policies にあるもの: mcp | otel）
+//	SVC_NAME         moatly の設定での名前（mcp だけ。401 のときの案内に使う）
+//	SVC_UPSTREAM     宛先の scheme://host:port
+//	SVC_HOST_HEADER  宛先に送る Host ヘッダー
+//	SVC_PATH         設定の URL のパス（mcp は通すパス、otel は基点のパスで空でもよい）
+func serviceConfigFromEnv(lookup func(string) (string, bool)) (ServiceConfig, error) {
+	kind, _ := lookup("SVC_KIND")
+	p, ok := policies[kind]
+	if !ok {
+		return ServiceConfig{}, fmt.Errorf("SVC_KIND must be mcp or otel, not %q", kind)
 	}
-	return cfg, nil
-}
-
-// otelConfigFromEnv は、OpenTelemetry の後ろの中継の設定を環境変数から作る。
-//
-//	OTEL_UPSTREAM     宛先の scheme://host:port
-//	OTEL_HOST_HEADER  宛先に送る Host ヘッダー
-//	OTEL_PATH         基点のパス（設定の endpoint のパス。空でもよい）
-//	OTEL_SIGNALS      通す信号をカンマでつないだもの（traces・metrics・logs）
-//	OTEL_HEADERS      上流に付けるヘッダー（JSON のオブジェクト。無いか空なら付けない）
-func otelConfigFromEnv(lookup func(string) (string, bool)) (OTelConfig, error) {
-	cfg := OTelConfig{AuthFile: AuthFile}
+	cfg := ServiceConfig{Kind: kind, SecretFile: p.secretFile}
 	for _, f := range []struct {
 		name  string
 		to    *string
 		empty bool
+		need  bool
 	}{
-		{"OTEL_UPSTREAM", &cfg.Upstream, false},
-		{"OTEL_HOST_HEADER", &cfg.HostHeader, false},
-		{"OTEL_PATH", &cfg.Path, true},
+		{"SVC_NAME", &cfg.Name, false, p.named},
+		{"SVC_UPSTREAM", &cfg.Upstream, false, true},
+		{"SVC_HOST_HEADER", &cfg.HostHeader, false, true},
+		{"SVC_PATH", &cfg.Path, true, true},
 	} {
+		if !f.need {
+			continue
+		}
 		v, ok := lookup(f.name)
 		if !ok || (v == "" && !f.empty) {
-			return OTelConfig{}, fmt.Errorf("%s is not set", f.name)
+			return ServiceConfig{}, fmt.Errorf("%s is not set", f.name)
 		}
 		*f.to = v
-	}
-	signals, _ := lookup("OTEL_SIGNALS")
-	if signals == "" {
-		return OTelConfig{}, fmt.Errorf("OTEL_SIGNALS is not set")
-	}
-	for _, s := range strings.Split(signals, ",") {
-		if s != "traces" && s != "metrics" && s != "logs" {
-			return OTelConfig{}, fmt.Errorf("OTEL_SIGNALS: unknown signal %q", s)
-		}
-		cfg.Signals = append(cfg.Signals, s)
-	}
-	if h, _ := lookup("OTEL_HEADERS"); h != "" {
-		if err := json.Unmarshal([]byte(h), &cfg.Headers); err != nil {
-			return OTelConfig{}, fmt.Errorf("OTEL_HEADERS: %w", err)
-		}
 	}
 	return cfg, nil
 }
@@ -154,10 +119,8 @@ func main() {
 		log.Fatal(Forward(l, SocketFile, socketWait))
 	}
 	var h http.Handler
-	if r.otel != nil {
-		h = NewOTelHandler(*r.otel)
-	} else if r.mcp != nil {
-		h = NewMCPHandler(*r.mcp)
+	if r.svc != nil {
+		h = NewServiceHandler(*r.svc)
 	} else if h, err = NewHandler(r.cfg); err != nil {
 		log.Fatalf("moatly-llm: %v", err)
 	}
@@ -166,10 +129,9 @@ func main() {
 		log.Fatalf("moatly-llm: %v", err)
 	}
 	srv := &http.Server{Handler: h, ReadHeaderTimeout: 30 * time.Second}
-	if r.otel != nil {
-		log.Printf("moatly-llm: relaying %s to the OpenTelemetry endpoint %s%s (%s)", SocketFile, r.otel.Upstream, r.otel.Path, strings.Join(r.otel.Signals, ", "))
-	} else if r.mcp != nil {
-		log.Printf("moatly-llm: relaying %s to the MCP server %s (%s%s)", SocketFile, r.mcp.Name, r.mcp.Upstream, r.mcp.Path)
+	if r.svc != nil {
+		to := strings.TrimSpace(policies[r.svc.Kind].what + " " + r.svc.Name)
+		log.Printf("moatly-llm: relaying %s to the %s (%s%s)", SocketFile, to, r.svc.Upstream, r.svc.Path)
 	} else {
 		log.Printf("moatly-llm: relaying %s to %s (%s, model %s)", SocketFile, r.cfg.Upstream, r.cfg.Mode, r.cfg.Model)
 		if r.cfg.InsecureSkipVerify {
@@ -186,15 +148,12 @@ func main() {
 //
 //	LLM_ROLE=front  前の中継。エージェントの内側のネットワークで :11434 を受け、ソケットへ流すだけ（キー・宛先を持たない）
 //	LLM_ROLE=back   後ろの中継。ソケットだけで待ち受け、許すパス・model の固定・キーの付け替えをして LLM へ送る
-//	LLM_ROLE=mcp    外の MCP の後ろの中継。ソケットだけで待ち受け、設定の URL のパスだけを通し、トークンを付け替えて MCP のサーバーへ送る
-//	                （前の中継は LLM と同じ front。ソケットのボリュームを MCP の URL ごとに分ける）
-//	LLM_ROLE=otel   OpenTelemetry の後ろの中継。ソケットだけで待ち受け、POST の /v1/<信号> だけを通し、
-//	                設定のヘッダーと認証を付けて OTLP/HTTP の受け手へ送る（前の中継は LLM と同じ front）
+//	LLM_ROLE=service  外の MCP・OpenTelemetry の後ろの中継（種類は SVC_KIND）。ソケットだけで待ち受け、
+//	                  種類ごとの規則（service.go の policies）で通すものを絞り、鍵を付けて送る（前の中継は LLM と同じ front）
 type role struct {
 	front bool
 	cfg   Config
-	mcp   *MCPConfig  // LLM_ROLE=mcp のときだけ
-	otel  *OTelConfig // LLM_ROLE=otel のときだけ
+	svc   *ServiceConfig // LLM_ROLE=service のときだけ
 }
 
 // roleFromEnv は、LLM_ROLE から役割を決める（後ろなら configFromEnv の設定も読む）。
@@ -205,13 +164,10 @@ func roleFromEnv(lookup func(string) (string, bool)) (role, error) {
 	case "back":
 		cfg, err := configFromEnv(lookup)
 		return role{cfg: cfg}, err
-	case "mcp":
-		cfg, err := mcpConfigFromEnv(lookup)
-		return role{mcp: &cfg}, err
-	case "otel":
-		cfg, err := otelConfigFromEnv(lookup)
-		return role{otel: &cfg}, err
+	case "service":
+		cfg, err := serviceConfigFromEnv(lookup)
+		return role{svc: &cfg}, err
 	default:
-		return role{}, fmt.Errorf("LLM_ROLE must be front, back, mcp or otel, not %q", v)
+		return role{}, fmt.Errorf("LLM_ROLE must be front, back or service, not %q", v)
 	}
 }

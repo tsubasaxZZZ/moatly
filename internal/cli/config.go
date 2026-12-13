@@ -42,13 +42,11 @@ type mcpValue struct {
 	Token  string `json:"token"`  // トークンの有無（none・token・直し方の案内。中身は読まない）
 }
 
-// otelValue は、OpenTelemetry の送り先（設定ファイルの otel:）。ヘッダーは名前だけを出す。
+// otelValue は、OpenTelemetry の送り先（設定ファイルの otel:）。
 type otelValue struct {
-	Endpoint       string   `json:"endpoint"`
-	Signals        []string `json:"signals"`
-	Headers        []string `json:"headers"` // 名前だけ（並べたもの）
-	CaptureContent bool     `json:"capture_content"`
-	Credentials    string   `json:"credentials"` // 認証の有無（none・set・直し方の案内。中身は読まない）
+	Endpoint       string `json:"endpoint"`
+	CaptureContent bool   `json:"capture_content"`
+	Credentials    string `json:"credentials"` // 認証の有無（none・set・直し方の案内。中身は読まない）
 }
 
 // configFiles は、設定とデータの場所。パスは絶対パス。
@@ -164,13 +162,8 @@ func (h ConfigHost) otelValue(path string) *otelValue {
 	if o == nil {
 		return nil
 	}
-	headers := make([]string, 0, len(o.Headers))
-	for k := range o.Headers {
-		headers = append(headers, k)
-	}
-	slices.Sort(headers)
 	cred, _ := launch.OTelAuthStatus(h.Lstat, launch.OTelAuthPath(launch.DataDir(h.Getenv, h.Home)))
-	return &otelValue{Endpoint: o.URL, Signals: o.Signals, Headers: headers, CaptureContent: o.CaptureContent, Credentials: cred}
+	return &otelValue{Endpoint: o.URL, CaptureContent: o.CaptureContent, Credentials: cred}
 }
 
 // writeOTel は、OpenTelemetry の送り先の節を書く。
@@ -186,8 +179,6 @@ func writeOTel(out io.Writer, o *otelValue) {
 	fmt.Fprintln(out, "\nOpenTelemetry (through moatly's relay)")
 	writeTable(out, [][]string{
 		{"  endpoint", o.Endpoint},
-		{"  signals", strings.Join(o.Signals, ", ")},
-		{"  headers", listOrNone(o.Headers)},
 		{"  capture_content", fmt.Sprint(o.CaptureContent)},
 		{"  credentials", cred},
 	})

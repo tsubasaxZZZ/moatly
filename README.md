@@ -71,8 +71,7 @@ reach each other's destinations. Agents with the same destinations and LLM share
 | `moatly-llm-<llm>` | Front relay. The agent reaches it as `moatly-llm`. It is only on the internal networks, has no route out and no API key, and passes each connection to the back relay through a unix socket. One per LLM. |
 | `moatly-llmup-<llm>` | Back relay to your LLM (a small Go program; the same image as the front relay). Lets through only the chat and model-list APIs, sets `model` to your setting, and refuses requests that would make the LLM server fetch something from outside. The only container that can see the API key. It listens only on the unix socket (in the volume `moatly-llmsock-<llm>`), not on any TCP port, and is not on any internal network. One per LLM. |
 | `moatly-proxy-<hash>` | tinyproxy. Lets through only the `host:443` destinations of the enabled profiles. With no profile, it lets nothing through. One per set of destinations. |
-| `moatly-mcp-<mcp>`, `moatly-mcpup-<mcp>` | Front and back relay to an MCP server you added (see [MCP servers](#mcp-servers)). Same image and same split as the LLM relay; the back relay is the only container that can see the server's token. One pair per MCP server URL, only while an agent that uses it runs. |
-| `moatly-otel-<otel>`, `moatly-otelup-<otel>` | Front and back relay to your OpenTelemetry endpoint (see [OpenTelemetry (Langfuse)](#opentelemetry-langfuse)). Same image and same split; the back relay is the only container that can see the endpoint's credentials. Only when `otel:` is set, while an agent runs. |
+| `moatly-svc-<svc>`, `moatly-svcup-<svc>` | Front and back relay to an MCP server you added (see [MCP servers](#mcp-servers)) or to your OpenTelemetry endpoint (see [OpenTelemetry (Langfuse)](#opentelemetry-langfuse)). Same image and same split as the LLM relay; the back relay is the only container that can see the server's token or the endpoint's credentials, and what it lets through is fixed in moatly's code for each kind. One pair per MCP server URL, and one for `otel:` when it is set, only while an agent that uses it runs. |
 
 moatly creates the networks and the relay containers when an agent starts, and removes those that no other running agent uses when it exits. It builds the images (`localhost/moatly-agent`, `localhost/moatly-llm`, `localhost/moatly-proxy`) on first run. Images that are no longer used are removed too (see "Usage").
 
@@ -90,10 +89,10 @@ moatly creates the networks and the relay containers when an agent starts, and r
 | Making the LLM server fetch from outside: `image_url` that is not a `data:` URL, `file` and other content parts, `web_search_options`, `plugins`, `models`, `tools` whose type is not `function` | ❌ 400 |
 | The internet, with no profile enabled | ❌ |
 | Destinations in an enabled profile, HTTPS on port 443 | ✅ |
-| An MCP server you added, through `moatly-mcp-<mcp>`: `POST`, `GET` and `DELETE` on the path of its URL | ✅ |
+| An MCP server you added, through `moatly-svc-<svc>`: `POST`, `GET` and `DELETE` on the path of its URL | ✅ |
 | Other paths and hosts through the MCP relay, using it as a proxy | ❌ 403 |
 | The MCP server's token, its refresh token, or its sign-in (a 401 from the server becomes a 502 that tells you to run `moatly mcp login`) | ❌ |
-| Your OpenTelemetry endpoint (`otel:`), through `moatly-otel-<otel>`: `POST` on `/v1/<signal>` for the signals you set | ✅ |
+| Your OpenTelemetry endpoint (`otel:`), through `moatly-svc-<svc>`: `POST` on `/v1/traces` | ✅ |
 | Other paths and methods through the OpenTelemetry relay, or its credentials | ❌ |
 | Other domains, look-alike domains, plain HTTP, ports other than 443 | ❌ |
 | Direct connections by IP address, external DNS lookups | ❌ no route |
@@ -488,7 +487,7 @@ If it needs a token, save it with: moatly mcp login docs --token
   ```
 
 - A name uses `a-z`, `0-9` and `-` (`developer` is taken by goose). If the same name is in two places that are both in effect, moatly does not start and says where. A URL outside this machine must use `https`; a user name, query or `#` is not allowed.
-- The agent never talks to the server directly. moatly adds the server to goose's settings as `http://moatly-mcp-<mcp>:11434<path>`. The front relay there passes the connection to the back relay `moatly-mcpup-<mcp>`, which sends to the server only `POST`, `GET` and `DELETE` on the path of the URL, and only the headers MCP needs. Server-sent events are passed on as they arrive. The server is not added to any profile's `egress`.
+- The agent never talks to the server directly. moatly adds the server to goose's settings as `http://moatly-svc-<svc>:11434<path>`. The front relay there passes the connection to the back relay `moatly-svcup-<svc>`, which sends to the server only `POST`, `GET` and `DELETE` on the path of the URL, and only the headers MCP needs. Server-sent events are passed on as they arrive. The server is not added to any profile's `egress`.
 - If the server needs a fixed token (an API key or a personal access token), save it:
 
   ```
@@ -530,9 +529,6 @@ To send to Langfuse on this machine:
    # ~/.config/moatly/config.yaml
    otel:
      endpoint: http://localhost:3000/api/public/otel   # the OTLP/HTTP base; goose adds /v1/traces
-     headers:                                          # optional; not for secrets
-       x-langfuse-ingestion-version: "4"
-     signals: [traces]                                 # optional; traces (default), metrics, logs
      capture_content: false                            # optional; see below
    ```
 
@@ -552,11 +548,11 @@ To send to Langfuse on this machine:
 Details:
 
 - `otel:` can be set only in the settings file, not in a profile, a flag or an environment variable. Writing it there is your approval to send traces to that endpoint. Without `endpoint`, moatly starts nothing for it and passes nothing to the agent.
-- The endpoint follows the rules of an MCP server's URL: outside this machine it must use `https`; a user name, query or `#` is not allowed. `headers` cannot hold credentials (`Authorization`, `Cookie`, `X-Api-Key` and similar are refused); save those with `moatly login otel`.
+- The endpoint follows the rules of an MCP server's URL: outside this machine it must use `https`; a user name, query or `#` is not allowed. Credentials are never written there; save them with `moatly login otel`. moatly sends traces only (no metrics or logs), and cannot add other headers: the `headers` and `signals` of v0.4.0 are removed, and a settings file that still has them is refused.
 - `moatly login otel` saves Basic authentication (`Basic base64(<public key>:<secret key>)`, what Langfuse uses). For an endpoint that takes a bearer token, run `moatly login otel --bearer`. An endpoint that needs no credentials (a local collector) works without login. Both work only in a terminal, like `moatly login llm`. `moatly logout otel` removes the saved value.
-- The agent gets `OTEL_EXPORTER_OTLP_ENDPOINT=http://moatly-otel-<hash>:11434`, `OTEL_EXPORTER_OTLP_PROTOCOL=http/protobuf` and `OTEL_<SIGNAL>_EXPORTER` for each signal (`none` for those not in `signals`). The back relay `moatly-otelup-<hash>` sends only `POST` on `/v1/<signal>` for your signals to `<endpoint>/v1/<signal>`, drops the agent's `Authorization`, adds your `headers` and saved credentials, and refuses bodies over 16 MiB. Only OTLP over HTTP; gRPC is not supported.
+- The agent gets `OTEL_EXPORTER_OTLP_ENDPOINT=http://moatly-svc-<svc>:11434`, `OTEL_EXPORTER_OTLP_PROTOCOL=http/protobuf`, `OTEL_TRACES_EXPORTER=otlp`, and `none` for `OTEL_METRICS_EXPORTER` and `OTEL_LOGS_EXPORTER`. The back relay `moatly-svcup-<svc>` sends only `POST` on `/v1/traces` to `<endpoint>/v1/traces`, drops the agent's `Authorization` and other headers, adds your saved credentials, and refuses bodies over 16 MiB. Only OTLP over HTTP; gRPC is not supported.
 - **Traces carry data out of the sandbox.** `capture_content: true` sets `OTEL_INSTRUMENTATION_GENAI_CAPTURE_MESSAGE_CONTENT=true`, so the spans include the messages to and from the LLM and the tool arguments and results. Even with `false`, goose puts the user's prompt (`user_message`, `trace_input`), the answer (`trace_output`) and tool arguments (`input`) into some older fields. Send traces only to an endpoint you trust with what the agent reads.
-- `moatly config` shows the endpoint, the signals, the names of the headers and whether credentials are saved (never the credentials). `moatly doctor` checks them too.
+- `moatly config` shows the endpoint, `capture_content` and whether credentials are saved (never the credentials). `moatly doctor` checks them too.
 
 ## Adding an agent
 

@@ -411,7 +411,7 @@ func (s *state) checkMCP() Check {
 	return ok(c, strings.Join(names, ", "))
 }
 
-// checkOTel は、OpenTelemetry の送り先（設定ファイルの otel:）と、このマシンか外か・信号・認証の有無を出す。
+// checkOTel は、OpenTelemetry の送り先（設定ファイルの otel:）と、このマシンか外か・認証の有無を出す。
 // 送り先の形は config が確かめる（形が違えば config が fail）。認証の中身は読まない（lstat だけ）。
 func (s *state) checkOTel() Check {
 	c := Check{ID: "otel"}
@@ -440,7 +440,7 @@ func (s *state) checkOTel() Check {
 	if status == "none" {
 		cred = "no credentials"
 	}
-	return ok(c, fmt.Sprintf("%s (%s; %s; %s)", o.URL, where, strings.Join(o.Signals, ", "), cred))
+	return ok(c, fmt.Sprintf("%s (%s; %s)", o.URL, where, cred))
 }
 
 // checkImages は、起動に使うイメージが今の定義で作られているかを、ラベルを読むだけで確かめる（作らない）。

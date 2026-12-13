@@ -10,7 +10,7 @@ package cli
 //   [x] トークンに中継が受け付けない文字があれば保存しない
 //   [x] 既にあれば Replace them? [y/N] で確かめる。y でなければ今のものを残す
 //   [x] 認証の場所がシンボリックリンクなら、書かずに止める
-//   [x] logout otel は認証のファイルを消す
+//   [x] logout otel は認証のファイルを消す。無ければそう言う（文は前と同じ）
 //   [x] login・logout の名前に otel を使える（unknown secret の一覧にも出る）
 //   [x] moatly login otel --bearer は bearer を渡す。--bearer は otel にだけ使える
 
@@ -175,6 +175,16 @@ func TestLogoutOTel_認証のファイルを消す(t *testing.T) {
 	}
 	if _, err := os.Lstat(otelAuthFile(h)); err == nil || !strings.Contains(out.String(), "Removed") {
 		t.Errorf("消していない: %q", out.String())
+	}
+}
+
+func TestLogoutOTel_認証が無ければそう言う(t *testing.T) {
+	h, out := loginHost(t, &fakeTerminal{})
+	if err := Logout(h, "otel"); err != nil {
+		t.Fatal(err)
+	}
+	if want := "No OpenTelemetry credentials are saved at ~/.local/share/moatly/otel/auth.\n"; out.String() != want {
+		t.Errorf("out = %q, want %q", out.String(), want)
 	}
 }
 

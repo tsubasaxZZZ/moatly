@@ -1,6 +1,6 @@
 package main
 
-// テストリスト（MCP の後ろの中継。LLM_ROLE=mcp）
+// テストリスト（後ろの中継 LLM_ROLE=service の種類 mcp。外の MCP。規則は service.go の policies）
 //   [x] 設定したパスへの POST は、上流の同じパスに届き、本文もそのまま届く
 //   [x] GET・DELETE も通す。ほかのメソッド（PUT など）は 403
 //   [x] 設定したパス以外は 403（上流に送らない）
@@ -14,8 +14,8 @@ package main
 //   [x] 上流の応答のヘッダー（Mcp-Session-Id など）は渡す。Set-Cookie・WWW-Authenticate は渡さない
 //   [x] SSE の応答は溜めずに流す
 //   [x] 50 MB を超える本文は上流に届き切らない（413）
-//   [x] 要求ごとにメソッド・パス・状態の番号だけを記録する。トークンは記録しない
-//   [x] LLM_ROLE=mcp は MCP_NAME・MCP_UPSTREAM・MCP_HOST_HEADER・MCP_PATH を読む（欠けていれば起動しない）
+//   [x] 要求ごとにメソッド・パス・状態の番号だけを記録する（頭は moatly-svc:）。トークンは記録しない
+//   → 環境変数（SVC_KIND など）は main_test.go
 
 import (
 	"io"
@@ -54,14 +54,14 @@ func newMCPUpstream(t *testing.T) *mcpUpstream {
 	return u
 }
 
-func (u *mcpUpstream) config() MCPConfig {
-	return MCPConfig{Name: "docs", Upstream: u.URL, HostHeader: "mcp.example", Path: "/mcp"}
+func (u *mcpUpstream) config() ServiceConfig {
+	return ServiceConfig{Kind: "mcp", Name: "docs", Upstream: u.URL, HostHeader: "mcp.example", Path: "/mcp"}
 }
 
 // doMCP は、MCP の中継に要求を送り、応答を返す。
-func doMCP(t *testing.T, cfg MCPConfig, method, target, body string, header ...string) *httptest.ResponseRecorder {
+func doMCP(t *testing.T, cfg ServiceConfig, method, target, body string, header ...string) *httptest.ResponseRecorder {
 	t.Helper()
-	h := NewMCPHandler(cfg)
+	h := NewServiceHandler(cfg)
 	var r io.Reader
 	if body != "" {
 		r = strings.NewReader(body)
@@ -152,19 +152,19 @@ func TestエージェントのAuthorizationとCookieは捨てMCPに要るヘッ�
 func Testトークンのファイルがあれば付け無ければ付けず要求のたびに読み直す(t *testing.T) {
 	u := newMCPUpstream(t)
 	cfg := u.config()
-	cfg.TokenFile = filepath.Join(t.TempDir(), "token")
+	cfg.SecretFile = filepath.Join(t.TempDir(), "token")
 	doMCP(t, cfg, http.MethodPost, "/mcp", "{}", "Authorization", "Bearer agent-token")
-	if err := os.WriteFile(cfg.TokenFile, []byte("tok-1\n"), 0o600); err != nil {
+	if err := os.WriteFile(cfg.SecretFile, []byte("tok-1\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	h := NewMCPHandler(cfg)
+	h := NewServiceHandler(cfg)
 	send := func() {
 		req := httptest.NewRequest(http.MethodPost, "/mcp", strings.NewReader("{}"))
 		req.Header.Set("Authorization", "Bearer agent-token")
 		h.ServeHTTP(httptest.NewRecorder(), req)
 	}
 	send()
-	if err := os.WriteFile(cfg.TokenFile, []byte("tok-2"), 0o600); err != nil {
+	if err := os.WriteFile(cfg.SecretFile, []byte("tok-2"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	send()
@@ -182,8 +182,8 @@ func Testトークンのファイルがあれば付け無ければ付けず要�
 func Testトークンに許していない文字があれば500で上流に送らない(t *testing.T) {
 	u := newMCPUpstream(t)
 	cfg := u.config()
-	cfg.TokenFile = filepath.Join(t.TempDir(), "token")
-	if err := os.WriteFile(cfg.TokenFile, []byte("tok\r\nX-Injected: 1"), 0o600); err != nil {
+	cfg.SecretFile = filepath.Join(t.TempDir(), "token")
+	if err := os.WriteFile(cfg.SecretFile, []byte("tok\r\nX-Injected: 1"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	if w := doMCP(t, cfg, http.MethodPost, "/mcp", "{}"); w.Code != http.StatusInternalServerError {
@@ -249,7 +249,7 @@ func TestSSEの応答は溜めずに流す(t *testing.T) {
 			close(release)
 		}
 	}()
-	front := httptest.NewServer(NewMCPHandler(u.config()))
+	front := httptest.NewServer(NewServiceHandler(u.config()))
 	defer front.Close()
 	req, _ := http.NewRequest(http.MethodPost, front.URL+"/mcp", strings.NewReader("{}"))
 	req.Header.Set("Accept", "application/json, text/event-stream")
@@ -294,14 +294,14 @@ func Test要求ごとにメソッドとパスと状態の番号だけを記録�
 	var buf strings.Builder
 	cfg := u.config()
 	cfg.Log = &buf
-	cfg.TokenFile = filepath.Join(t.TempDir(), "token")
-	if err := os.WriteFile(cfg.TokenFile, []byte("tok-secret"), 0o600); err != nil {
+	cfg.SecretFile = filepath.Join(t.TempDir(), "token")
+	if err := os.WriteFile(cfg.SecretFile, []byte("tok-secret"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	doMCP(t, cfg, http.MethodPost, "/mcp", `{"params":"customer-data"}`)
 	doMCP(t, cfg, http.MethodPost, "/other", `{}`)
 	got := buf.String()
-	for _, want := range []string{"POST /mcp 200", "POST /other 403"} {
+	for _, want := range []string{"moatly-svc: ", "POST /mcp 200", "POST /other 403"} {
 		if !strings.Contains(got, want) {
 			t.Errorf("log = %q, want %q", got, want)
 		}

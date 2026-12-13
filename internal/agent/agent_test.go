@@ -287,12 +287,12 @@ func Test組み込みのgooseは会話の履歴の場所をstateに持つ(t *tes
 
 func Test_MCPがあればgooseの拡張機能にstreamable_httpで中継のURIを書く(t *testing.T) {
 	_, cfg := buildGoose(t, LLM{Mode: ModeOllama, BaseURL: RelayURL, Model: "m", Context: 8192,
-		MCP: []MCP{{Name: "docs", URI: "http://moatly-mcp-0123456789ab:11434/mcp"}, {Name: "my-tickets", URI: "http://moatly-mcp-ba9876543210:11434/"}}})
+		MCP: []MCP{{Name: "docs", URI: "http://moatly-svc-0123456789ab:11434/mcp"}, {Name: "my-tickets", URI: "http://moatly-svc-ba9876543210:11434/"}}})
 	exts, _ := cfg["extensions"].(map[string]any)
 	if len(exts) != 3 || exts["developer"] == nil {
 		t.Fatalf("extensions = %#v", exts)
 	}
-	for name, uri := range map[string]string{"docs": "http://moatly-mcp-0123456789ab:11434/mcp", "my-tickets": "http://moatly-mcp-ba9876543210:11434/"} {
+	for name, uri := range map[string]string{"docs": "http://moatly-svc-0123456789ab:11434/mcp", "my-tickets": "http://moatly-svc-ba9876543210:11434/"} {
 		e, _ := exts[name].(map[string]any)
 		want := map[string]any{"type": "streamable_http", "name": name, "enabled": true, "uri": uri, "timeout": 300}
 		for k, v := range want {

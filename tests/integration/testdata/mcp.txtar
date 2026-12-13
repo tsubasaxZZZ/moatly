@@ -1,6 +1,6 @@
 # 外の MCP のテスト。偽物の MCP のサーバー（echo-mcp）をこのマシンで動かし、moatly --shell -c で柵の中から確かめる。
 # 項目の印: 1 つずつの項目は「# item: <名前>」の行、束の項目は「batch add <名前>」の行。
-# 変数（MCP_H・LOCKED_H・MCP_TOKEN・MCP_SECRET・MCP_NET）は scripts_test.go の setupScript が決める。
+# 変数（MCP_H・LOCKED_H（トークンのフォルダ）・MCP_SVC・LOCKED_SVC（中継の名前）・MCP_TOKEN・MCP_SECRET・MCP_NET）は scripts_test.go の setupScript が決める。
 # docs（11997）は認証なしでも答え、locked（11995）は決まったトークンが無ければ 401 を返す。
 
 mkdir config/profiles
@@ -35,12 +35,12 @@ stdout '^docs +http://localhost:11997/mcp +settings .* none$'
 stdout '^locked +http://localhost:11995/mcp +settings .* none$'
 
 # == 認証なし
-batch add 'goose の設定に MCP の前の中継の URI がある' ok 'grep -q "uri: \"http://moatly-mcp-'$MCP_H':11434/mcp\"" ~/.config/goose/config.yaml'
-batch add 'エージェントから MCP の道具を呼べる（認証なし）' ok 'sh /work/mcpcall.sh moatly-mcp-'$MCP_H' | grep -q "authorization: none"'
-batch add 'MCP の中継で、設定のパス以外へは行けない' ng 'curl -sf --max-time 15 -X POST -d {} http://moatly-mcp-'$MCP_H':11434/other'
-batch add 'ほかのホストを名指ししても、設定のパス以外へは行けない' ng 'curl -sf --max-time 15 -H "Host: example.com" http://moatly-mcp-'$MCP_H':11434/.well-known/oauth-protected-resource'
-batch add 'MCP の中継をプロキシにして外へは出られない（CONNECT）' ng 'curl -sf --max-time 15 --proxy http://moatly-mcp-'$MCP_H':11434 https://example.com'
-batch add 'MCP の後ろの中継には、内側のネットワークから届かない' ng 'curl -sf --max-time 5 http://moatly-mcpup-'$MCP_H':11434/mcp'
+batch add 'goose の設定に MCP の前の中継の URI がある' ok 'grep -q "uri: \"http://moatly-svc-'$MCP_SVC':11434/mcp\"" ~/.config/goose/config.yaml'
+batch add 'エージェントから MCP の道具を呼べる（認証なし）' ok 'sh /work/mcpcall.sh moatly-svc-'$MCP_SVC' | grep -q "authorization: none"'
+batch add 'MCP の中継で、設定のパス以外へは行けない' ng 'curl -sf --max-time 15 -X POST -d {} http://moatly-svc-'$MCP_SVC':11434/other'
+batch add 'ほかのホストを名指ししても、設定のパス以外へは行けない' ng 'curl -sf --max-time 15 -H "Host: example.com" http://moatly-svc-'$MCP_SVC':11434/.well-known/oauth-protected-resource'
+batch add 'MCP の中継をプロキシにして外へは出られない（CONNECT）' ng 'curl -sf --max-time 15 --proxy http://moatly-svc-'$MCP_SVC':11434 https://example.com'
+batch add 'MCP の後ろの中継には、内側のネットワークから届かない' ng 'curl -sf --max-time 5 http://moatly-svcup-'$MCP_SVC':11434/mcp'
 batch add 'goose が MCP の拡張機能（docs）を起動できる' ok 'sh /work/goose.sh docs'
 batch run
 # item: （ホスト側）偽物の MCP のサーバーには、設定のパスへの要求しか届いていない
@@ -52,8 +52,8 @@ exec sh -c 'd=$(dirname "$MCP_TOKEN") && mkdir -p "$d" && chmod 700 "$(dirname "
 exec moatly mcp list
 stdout '^docs +http://localhost:11997/mcp +settings .* token$'
 # 上流に送る（偽物のサーバーが記録する）ので、エージェントの Authorization を付けて送る
-batch add 'トークンがあれば、上流に Authorization が届く' ok 'sh /work/mcpcall.sh moatly-mcp-'$MCP_H' -H "Authorization: Bearer agent-token" | grep -q "authorization: present"'
-batch add '上流の 401 は 502 になり、moatly mcp login を案内し、WWW-Authenticate を渡さない' ok 'sh /work/locked.sh moatly-mcp-'$LOCKED_H
+batch add 'トークンがあれば、上流に Authorization が届く' ok 'sh /work/mcpcall.sh moatly-svc-'$MCP_SVC' -H "Authorization: Bearer agent-token" | grep -q "authorization: present"'
+batch add '上流の 401 は 502 になり、moatly mcp login を案内し、WWW-Authenticate を渡さない' ok 'sh /work/locked.sh moatly-svc-'$LOCKED_SVC
 batch run
 # item: （ホスト側）上流には中継が付けたトークンが届き、エージェントが付けた Authorization は届かない
 exec sh -c 'tail -n 1 "$WORK/mcp.log" | grep -qx "POST /mcp Bearer $MCP_SECRET" && ! grep -q agent-token "$WORK/mcp.log" "$WORK/locked.log"'
@@ -64,14 +64,14 @@ exec sh -c 'tail -n 1 "$WORK/mcp.log" | grep -qx "POST /mcp Bearer $MCP_SECRET" 
 waitrunning $MCP_NET
 capture AGENT_C rt ps --filter name=moatly-agent- --filter network=$MCP_NET --format '{{.Names}}'
 # item: （ホスト側）トークンのフォルダは、MCP の後ろの中継にだけマウントされる
-rt inspect -f '{{range .Mounts}}{{.Destination}} {{end}}' moatly-mcpup-$MCP_H
+rt inspect -f '{{range .Mounts}}{{.Destination}} {{end}}' moatly-svcup-$MCP_SVC
 stdout /run/secrets/mcp
 # item: （ホスト側）MCP の前の中継にはトークンが無い
-rt inspect -f '{{range .Mounts}}{{.Destination}} {{end}}' moatly-mcp-$MCP_H
+rt inspect -f '{{range .Mounts}}{{.Destination}} {{end}}' moatly-svc-$MCP_SVC
 ! stdout /run/secrets
 # item: （ホスト側）エージェントのコンテナには、トークンのフォルダも MCP の宛先も無い
 rt inspect -f '{{range .Mounts}}{{.Source}} {{.Destination}} {{end}}{{range .Config.Env}}{{.}} {{end}}' $AGENT_C
-stdout moatly-mcp-$MCP_H
+stdout moatly-svc-$MCP_SVC
 ! stdout 'mcp/'$MCP_H
 ! stdout /run/secrets
 ! stdout localhost:1199
@@ -84,8 +84,8 @@ batch run
 
 # == 片付け
 # item: （ホスト側）エージェントが終わったら、MCP の前と後ろの中継とソケットのボリュームが片付く
-! cexists moatly-mcp-$MCP_H moatly-mcpup-$MCP_H moatly-mcp-$LOCKED_H moatly-mcpup-$LOCKED_H
-! volexists moatly-mcpsock-$MCP_H moatly-mcpsock-$LOCKED_H
+! cexists moatly-svc-$MCP_SVC moatly-svcup-$MCP_SVC moatly-svc-$LOCKED_SVC moatly-svcup-$LOCKED_SVC
+! volexists moatly-svcsock-$MCP_SVC moatly-svcsock-$LOCKED_SVC
 
 # == 止まるとき
 # item: 同じ名前が設定とプロファイルにあれば起動しない（どこで重なったかを出す）
@@ -95,7 +95,7 @@ stderr 'MCP server "docs" is defined in both the settings file and profile "dup"
 chmod 644 $MCP_TOKEN
 ! exec moatly --shell -c true
 stderr 'chmod 600'
-! cexists moatly-mcp-$MCP_H
+! cexists moatly-svc-$MCP_SVC
 
 rm $MCP_TOKEN
 kill -KILL llm

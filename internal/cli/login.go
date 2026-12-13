@@ -210,23 +210,18 @@ func keyExists(p, retry string, dirs ...string) (bool, error) {
 	return true, nil
 }
 
-// Logout は、保存した秘密（今は llm の API キーだけ）を消す。
+// Logout は、保存した秘密（llm の API キー、otel の認証）を消す。
 func Logout(h SecretHost, name string) error {
 	if err := knownSecret(name); err != nil {
 		return err
 	}
-	p := launch.KeyPath(launch.DataDir(h.Getenv, h.Home))
-	what := "key"
+	p, what := launch.KeyPath(launch.DataDir(h.Getenv, h.Home)), "key is"
 	if name == "otel" {
 		p, what = launch.OTelAuthPath(launch.DataDir(h.Getenv, h.Home)), "OpenTelemetry credentials are"
 	}
 	err := os.Remove(p)
 	if errors.Is(err, fs.ErrNotExist) {
-		if name == "otel" {
-			fmt.Fprintf(h.Out, "No %s saved at %s.\n", what, short(h.Home, p))
-			return nil
-		}
-		fmt.Fprintf(h.Out, "No key is saved at %s.\n", short(h.Home, p))
+		fmt.Fprintf(h.Out, "No %s saved at %s.\n", what, short(h.Home, p))
 		return nil
 	}
 	if err != nil {

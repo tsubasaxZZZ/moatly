@@ -1,19 +1,17 @@
 package main
 
-// テストリスト（OpenTelemetry の後ろの中継。LLM_ROLE=otel）
+// テストリスト（後ろの中継 LLM_ROLE=service の種類 otel。OpenTelemetry。規則は service.go の policies）
 //   [x] POST /v1/traces は、上流の <基点のパス>/v1/traces に本文ごと届く
-//   [x] signals に無い信号のパス（/v1/metrics など）・ほかのパスは 403（上流に送らない）
+//   [x] traces のほかの信号のパス（/v1/metrics・/v1/logs）・ほかのパスは 403（上流に送らない。信号は traces だけに固定）
 //   [x] POST 以外のメソッドは 403
 //   [x] 上流には設定の Host ヘッダーを送る。エージェントが名指しした宛先・問い合わせの文字列は送らない
 //   [x] エージェントの Authorization・Cookie などは捨てる。Content-Type・Content-Encoding・Accept は送る
-//   [x] 設定の headers を付ける
-//   [x] 秘密のファイル（Basic … / Bearer …）があれば Authorization に付ける。無ければ付けない
+//   [x] 秘密のファイル（Basic … / Bearer …）があれば Authorization にそのまま付ける。無ければ付けない
 //   [x] 秘密のファイルは要求のたびに読み直す
 //   [x] 秘密のファイルの形が違えば 500（上流に送らない）
 //   [x] 16 MiB を超える本文は 413（上流に届き切らない）
-//   [x] 上流の応答の Set-Cookie・WWW-Authenticate は渡さない
-//   [x] 要求ごとにメソッド・パス・状態の番号だけを記録する（本文と秘密は記録しない）
-//   [x] LLM_ROLE=otel は OTEL_UPSTREAM・OTEL_HOST_HEADER・OTEL_PATH・OTEL_SIGNALS・OTEL_HEADERS を読む（欠けていれば起動しない）
+//   [x] 上流の応答の Set-Cookie・WWW-Authenticate は渡さない。上流の 401 はそのまま渡す
+//   [x] 要求ごとにメソッド・パス・状態の番号だけを記録する（本文と秘密は記録しない。頭は moatly-svc:）
 
 import (
 	"bytes"
@@ -49,19 +47,19 @@ func newOTelUpstream(t *testing.T) *otelUpstream {
 	return u
 }
 
-func (u *otelUpstream) config() OTelConfig {
-	return OTelConfig{Upstream: u.URL, HostHeader: "localhost:3000", Path: "/api/public/otel", Signals: []string{"traces"}, Log: io.Discard}
+func (u *otelUpstream) config() ServiceConfig {
+	return ServiceConfig{Kind: "otel", Upstream: u.URL, HostHeader: "localhost:3000", Path: "/api/public/otel", Log: io.Discard}
 }
 
 // doOTel は、OTel の中継に要求を送り、応答を返す。
-func doOTel(t *testing.T, cfg OTelConfig, method, target string, body []byte, header ...string) *httptest.ResponseRecorder {
+func doOTel(t *testing.T, cfg ServiceConfig, method, target string, body []byte, header ...string) *httptest.ResponseRecorder {
 	t.Helper()
 	req := httptest.NewRequest(method, target, bytes.NewReader(body))
 	for i := 0; i+1 < len(header); i += 2 {
 		req.Header.Set(header[i], header[i+1])
 	}
 	w := httptest.NewRecorder()
-	NewOTelHandler(cfg).ServeHTTP(w, req)
+	NewServiceHandler(cfg).ServeHTTP(w, req)
 	return w
 }
 
@@ -77,22 +75,15 @@ func TestPOSTのv1tracesは上流の基点のパスに本文ごと届く(t *test
 	}
 }
 
-func Test設定のsignalsに無い信号とほかのパスは403で上流に送らない(t *testing.T) {
+func TestOTelはtraces以外の信号とほかのパスは403で上流に送らない(t *testing.T) {
 	u := newOTelUpstream(t)
 	for _, p := range []string{"/v1/metrics", "/v1/logs", "/", "/v1/traces/", "/v1/traces/x", "/api/public/otel/v1/traces", "/V1/traces", "/v1/../v1/traces2", "/v1/spans"} {
 		if w := doOTel(t, u.config(), http.MethodPost, p, []byte("x")); w.Code != http.StatusForbidden {
 			t.Errorf("%s: code %d", p, w.Code)
 		}
 	}
-	cfg := u.config()
-	cfg.Signals = []string{"traces", "metrics", "logs"}
-	for _, p := range []string{"/v1/metrics", "/v1/logs"} {
-		if w := doOTel(t, cfg, http.MethodPost, p, []byte("x")); w.Code != http.StatusOK {
-			t.Errorf("%s with all signals: code %d", p, w.Code)
-		}
-	}
-	if len(u.got) != 2 {
-		t.Errorf("upstream got %d requests, want 2", len(u.got))
+	if len(u.got) != 0 {
+		t.Errorf("upstream got %d requests, want 0", len(u.got))
 	}
 }
 
@@ -141,16 +132,6 @@ func TestOTelのエージェントのAuthorizationなどは捨て本文の形を
 	}
 }
 
-func TestOTelの設定のheadersを付ける(t *testing.T) {
-	u := newOTelUpstream(t)
-	cfg := u.config()
-	cfg.Headers = map[string]string{"x-langfuse-ingestion-version": "4"}
-	doOTel(t, cfg, http.MethodPost, "/v1/traces", []byte("x"), "X-Langfuse-Ingestion-Version", "agent")
-	if got := u.got[0].Header.Values("X-Langfuse-Ingestion-Version"); len(got) != 1 || got[0] != "4" {
-		t.Errorf("X-Langfuse-Ingestion-Version = %q, want [4]", got)
-	}
-}
-
 // writeAuth は、認証のファイルを一時のフォルダに書き、そのパスを返す。
 func writeAuth(t *testing.T, dir, value string) string {
 	t.Helper()
@@ -165,7 +146,7 @@ func TestOTelの認証のファイルがあればAuthorizationに付け無けれ
 	u := newOTelUpstream(t)
 	cfg := u.config()
 	dir := t.TempDir()
-	cfg.AuthFile = filepath.Join(dir, "auth")
+	cfg.SecretFile = filepath.Join(dir, "auth")
 	doOTel(t, cfg, http.MethodPost, "/v1/traces", []byte("x"), "Authorization", "Bearer agent-token")
 	writeAuth(t, dir, "Basic cGstbGY6c2stbGY=\n") // ggignore: dummy test value
 	doOTel(t, cfg, http.MethodPost, "/v1/traces", []byte("x"))
@@ -186,7 +167,7 @@ func TestOTelの認証のファイルの形が違えば500で上流に送らな�
 	u := newOTelUpstream(t)
 	cfg := u.config()
 	for _, bad := range []string{"cGs6c2s=", "Digest abc", "Basic a b", "Basic abc\r\nX-Evil: 1", "Bearer ", "Basic"} {
-		cfg.AuthFile = writeAuth(t, t.TempDir(), bad)
+		cfg.SecretFile = writeAuth(t, t.TempDir(), bad)
 		if w := doOTel(t, cfg, http.MethodPost, "/v1/traces", []byte("x")); w.Code != http.StatusInternalServerError {
 			t.Errorf("%q: code %d", bad, w.Code)
 		}
@@ -209,7 +190,7 @@ func TestOTelの16MiBを超える本文は413で上流に届き切らない(t *t
 	req := httptest.NewRequest(http.MethodPost, "/v1/traces", io.MultiReader(bytes.NewReader(big)))
 	req.ContentLength = -1
 	w := httptest.NewRecorder()
-	NewOTelHandler(u.config()).ServeHTTP(w, req)
+	NewServiceHandler(u.config()).ServeHTTP(w, req)
 	for i, b := range u.bodies {
 		if len(b) > otelMaxBody {
 			t.Errorf("request %d: upstream got %d bytes", i, len(b))
@@ -238,11 +219,11 @@ func TestOTelは要求ごとにメソッドとパスと状態の番号だけを�
 	var buf strings.Builder
 	cfg := u.config()
 	cfg.Log = &buf
-	cfg.AuthFile = writeAuth(t, t.TempDir(), "Bearer tok-secret")
+	cfg.SecretFile = writeAuth(t, t.TempDir(), "Bearer tok-secret")
 	doOTel(t, cfg, http.MethodPost, "/v1/traces", []byte("customer-data"))
 	doOTel(t, cfg, http.MethodGet, "/v1/metrics", nil)
 	got := buf.String()
-	for _, want := range []string{"POST /v1/traces 200", "GET /v1/metrics 403"} {
+	for _, want := range []string{"moatly-svc: ", "POST /v1/traces 200", "GET /v1/metrics 403"} {
 		if !strings.Contains(got, want) {
 			t.Errorf("log = %q, want %q", got, want)
 		}
@@ -251,5 +232,21 @@ func TestOTelは要求ごとにメソッドとパスと状態の番号だけを�
 		if strings.Contains(got, secret) {
 			t.Errorf("log に %q が出た: %q", secret, got)
 		}
+	}
+}
+
+func TestOTelの上流の401はそのまま渡す(t *testing.T) {
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("WWW-Authenticate", "Basic")
+		http.Error(w, "unauthorized", http.StatusUnauthorized)
+	}))
+	defer up.Close()
+	cfg := ServiceConfig{Kind: "otel", Upstream: up.URL, HostHeader: "localhost:3000", Log: io.Discard}
+	w := doOTel(t, cfg, http.MethodPost, "/v1/traces", []byte("x"))
+	if w.Code != http.StatusUnauthorized || strings.Contains(w.Body.String(), "moatly mcp login") {
+		t.Errorf("code %d, body %q", w.Code, w.Body.String())
+	}
+	if v := w.Header().Values("WWW-Authenticate"); len(v) > 0 {
+		t.Errorf("WWW-Authenticate = %q, want 渡さない", v)
 	}
 }

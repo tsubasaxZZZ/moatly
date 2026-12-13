@@ -19,13 +19,13 @@ import (
 type mcpRenewer struct {
 	http   *http.Client
 	data   string
-	mcps   []MCPRelay
+	mcps   []ServiceRelay
 	stderr io.Writer
 	warned map[string]string // URL ごとに最後に出した警告（同じ警告を繰り返さない）
 	ended  map[string]bool   // サインインし直しが要る URL（もう更新を試さない）
 }
 
-func newMCPRenewer(c *http.Client, data string, mcps []MCPRelay, stderr io.Writer) *mcpRenewer {
+func newMCPRenewer(c *http.Client, data string, mcps []ServiceRelay, stderr io.Writer) *mcpRenewer {
 	if c == nil {
 		c = http.DefaultClient
 	}

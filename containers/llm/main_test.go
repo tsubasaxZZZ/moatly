@@ -1,7 +1,11 @@
 package main
 
+// テストリスト（役割と、環境変数の受け取り。MCP と OpenTelemetry の後ろの中継は 1 つの役割 service にまとめた）
+//   [x] LLM_ROLE=service SVC_KIND=mcp は SVC_NAME・SVC_UPSTREAM・SVC_HOST_HEADER・SVC_PATH を読む（欠けていれば起動しない）。トークンは /run/secrets/mcp/token
+//   [x] SVC_KIND=otel は SVC_NAME が要らず、SVC_PATH は空でもよい。認証は /run/secrets/otel/auth
+//   [x] 表に無い種類・SVC_KIND が無いときは起動しない。前の版の LLM_ROLE=mcp・otel は受け付けない
+
 import (
-	"reflect"
 	"testing"
 )
 
@@ -93,13 +97,29 @@ func Test役割はLLM_ROLEで選び前の中継は上流の設定を要らない
 	}
 }
 
-func Test役割mcpはMCPの設定を環境変数から読みトークンのファイルは決まった場所(t *testing.T) {
-	full := map[string]string{"LLM_ROLE": "mcp", "MCP_NAME": "docs", "MCP_UPSTREAM": "https://mcp.example:443",
-		"MCP_HOST_HEADER": "mcp.example", "MCP_PATH": "/mcp"}
+func TestLLM_CA_FILEはCAのファイルの場所で無ければ空(t *testing.T) {
+	base := map[string]string{"LLM_MODE": "openai", "LLM_UPSTREAM": "https://h", "LLM_HOST_HEADER": "h", "LLM_PREFIX": "", "LLM_MODEL": "m"}
+	if cfg, err := configFromEnv(env(base)); err != nil || cfg.CAFile != "" {
+		t.Errorf("無いとき: CAFile = %q, %v; want 空", cfg.CAFile, err)
+	}
+	base["LLM_CA_FILE"] = "/run/moatly-ca/ca.pem"
+	if cfg, err := configFromEnv(env(base)); err != nil || cfg.CAFile != "/run/moatly-ca/ca.pem" {
+		t.Errorf("CAFile = %q, %v; want /run/moatly-ca/ca.pem", cfg.CAFile, err)
+	}
+	// 確かめない設定と一緒なら、どちらとも決めずに起動しない（moatly は両方を渡さない）
+	base["LLM_INSECURE_SKIP_VERIFY"] = "1"
+	if _, err := configFromEnv(env(base)); err == nil {
+		t.Error("LLM_CA_FILE と LLM_INSECURE_SKIP_VERIFY=1: error = nil")
+	}
+}
+
+func Test役割serviceの種類mcpは名前と宛先を環境変数から読みトークンのファイルは決まった場所(t *testing.T) {
+	full := map[string]string{"LLM_ROLE": "service", "SVC_KIND": "mcp", "SVC_NAME": "docs", "SVC_UPSTREAM": "https://mcp.example:443",
+		"SVC_HOST_HEADER": "mcp.example", "SVC_PATH": "/mcp"}
 	r, err := roleFromEnv(env(full))
-	want := MCPConfig{Name: "docs", Upstream: "https://mcp.example:443", HostHeader: "mcp.example", Path: "/mcp", TokenFile: "/run/secrets/mcp/token"}
-	if err != nil || r.front || r.mcp == nil || *r.mcp != want {
-		t.Fatalf("mcp: %+v, %v", r, err)
+	want := ServiceConfig{Kind: "mcp", Name: "docs", Upstream: "https://mcp.example:443", HostHeader: "mcp.example", Path: "/mcp", SecretFile: "/run/secrets/mcp/token"}
+	if err != nil || r.front || r.svc == nil || *r.svc != want {
+		t.Fatalf("service mcp: %+v, %v", r, err)
 	}
 	for k := range full {
 		if k == "LLM_ROLE" {
@@ -117,41 +137,20 @@ func Test役割mcpはMCPの設定を環境変数から読みトークンのフ�
 	}
 }
 
-func TestLLM_CA_FILEはCAのファイルの場所で無ければ空(t *testing.T) {
-	base := map[string]string{"LLM_MODE": "openai", "LLM_UPSTREAM": "https://h", "LLM_HOST_HEADER": "h", "LLM_PREFIX": "", "LLM_MODEL": "m"}
-	if cfg, err := configFromEnv(env(base)); err != nil || cfg.CAFile != "" {
-		t.Errorf("無いとき: CAFile = %q, %v; want 空", cfg.CAFile, err)
-	}
-	base["LLM_CA_FILE"] = "/run/moatly-ca/ca.pem"
-	if cfg, err := configFromEnv(env(base)); err != nil || cfg.CAFile != "/run/moatly-ca/ca.pem" {
-		t.Errorf("CAFile = %q, %v; want /run/moatly-ca/ca.pem", cfg.CAFile, err)
-	}
-	// 確かめない設定と一緒なら、どちらとも決めずに起動しない（moatly は両方を渡さない）
-	base["LLM_INSECURE_SKIP_VERIFY"] = "1"
-	if _, err := configFromEnv(env(base)); err == nil {
-		t.Error("LLM_CA_FILE と LLM_INSECURE_SKIP_VERIFY=1: error = nil")
-	}
-}
-
-func Test役割otelはOTelの設定を環境変数から読み認証のファイルは決まった場所(t *testing.T) {
-	full := map[string]string{"LLM_ROLE": "otel", "OTEL_UPSTREAM": "http://host.containers.internal:3000",
-		"OTEL_HOST_HEADER": "localhost:3000", "OTEL_PATH": "/api/public/otel", "OTEL_SIGNALS": "traces,logs",
-		"OTEL_HEADERS": `{"x-langfuse-ingestion-version":"4"}`}
+func Test役割serviceの種類otelは名前が要らず基点のパスは空でもよく認証のファイルは決まった場所(t *testing.T) {
+	full := map[string]string{"LLM_ROLE": "service", "SVC_KIND": "otel", "SVC_UPSTREAM": "http://host.containers.internal:3000",
+		"SVC_HOST_HEADER": "localhost:3000", "SVC_PATH": "/api/public/otel"}
 	r, err := roleFromEnv(env(full))
-	if err != nil || r.front || r.otel == nil {
-		t.Fatalf("otel: %+v, %v", r, err)
+	want := ServiceConfig{Kind: "otel", Upstream: "http://host.containers.internal:3000", HostHeader: "localhost:3000", Path: "/api/public/otel",
+		SecretFile: "/run/secrets/otel/auth"}
+	if err != nil || r.svc == nil || *r.svc != want {
+		t.Fatalf("service otel: %+v, %v", r, err)
 	}
-	want := OTelConfig{Upstream: "http://host.containers.internal:3000", HostHeader: "localhost:3000", Path: "/api/public/otel",
-		Signals: []string{"traces", "logs"}, Headers: map[string]string{"x-langfuse-ingestion-version": "4"}, AuthFile: "/run/secrets/otel/auth"}
-	if !reflect.DeepEqual(*r.otel, want) {
-		t.Errorf("otel = %+v, want %+v", *r.otel, want)
+	full["SVC_PATH"] = ""
+	if r, err := roleFromEnv(env(full)); err != nil || r.svc.Path != "" {
+		t.Errorf("空の SVC_PATH: %+v, %v", r.svc, err)
 	}
-	// 基点のパスと headers は空でもよい
-	full["OTEL_PATH"], full["OTEL_HEADERS"] = "", ""
-	if r, err := roleFromEnv(env(full)); err != nil || r.otel.Path != "" || len(r.otel.Headers) != 0 {
-		t.Errorf("空の OTEL_PATH・OTEL_HEADERS: %+v, %v", r.otel, err)
-	}
-	for _, k := range []string{"OTEL_UPSTREAM", "OTEL_HOST_HEADER", "OTEL_PATH", "OTEL_SIGNALS"} {
+	for _, k := range []string{"SVC_UPSTREAM", "SVC_HOST_HEADER", "SVC_PATH"} {
 		m := map[string]string{}
 		for k2, v := range full {
 			if k2 != k {
@@ -162,14 +161,27 @@ func Test役割otelはOTelの設定を環境変数から読み認証のファイ
 			t.Errorf("%s が無くても起動する", k)
 		}
 	}
-	for k, bad := range map[string]string{"OTEL_SIGNALS": "traces,spans", "OTEL_HEADERS": "{not json"} {
-		m := map[string]string{}
-		for k2, v := range full {
-			m[k2] = v
+}
+
+func Test役割serviceは表に無い種類なら起動せず前の版の役割mcpとotelも受け付けない(t *testing.T) {
+	base := map[string]string{"LLM_ROLE": "service", "SVC_NAME": "docs", "SVC_UPSTREAM": "https://h:443", "SVC_HOST_HEADER": "h", "SVC_PATH": "/x"}
+	for _, kind := range []string{"", "llm", "MCP", "otel,mcp"} {
+		m := map[string]string{"SVC_KIND": kind}
+		for k, v := range base {
+			m[k] = v
 		}
-		m[k] = bad
 		if _, err := roleFromEnv(env(m)); err == nil {
-			t.Errorf("%s=%q でも起動する", k, bad)
+			t.Errorf("SVC_KIND=%q でも起動する", kind)
+		}
+	}
+	if _, err := roleFromEnv(env(base)); err == nil {
+		t.Error("SVC_KIND が無くても起動する")
+	}
+	for _, role := range []string{"mcp", "otel"} {
+		m := map[string]string{"LLM_ROLE": role, "MCP_NAME": "docs", "MCP_UPSTREAM": "https://h:443", "MCP_HOST_HEADER": "h", "MCP_PATH": "/x",
+			"OTEL_UPSTREAM": "https://h:443", "OTEL_HOST_HEADER": "h", "OTEL_PATH": "", "OTEL_SIGNALS": "traces"}
+		if _, err := roleFromEnv(env(m)); err == nil {
+			t.Errorf("LLM_ROLE=%s でも起動する", role)
 		}
 	}
 }

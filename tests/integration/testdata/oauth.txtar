@@ -2,7 +2,7 @@
 # docs（11993）は Dynamic Client Registration だけ、cimd（11990）は Client ID Metadata Document だけを受ける（登録は 403）。
 # 本物のサインインはしない。人がブラウザで行うところは、signin（moatly の mcpauth を、リダイレクトをたどる偽のブラウザで動かす）で代える。
 # 項目の印: 1 つずつの項目は「# item: <名前>」の行、束の項目は「batch add <名前>」の行。
-# 変数（OAUTH_H・CIMD_H・OAUTH_PREFIX・OAUTH_TOKEN・OAUTH_STATE・CIMD_STATE・CLIENT_METADATA・OAUTH_NET）は scripts_test.go の setupScript が決める。
+# 変数（OAUTH_H・CIMD_H（トークンのフォルダ）・OAUTH_SVC・CIMD_SVC（中継の名前）・OAUTH_PREFIX・OAUTH_TOKEN・OAUTH_STATE・CIMD_STATE・CLIENT_METADATA・OAUTH_NET）は scripts_test.go の setupScript が決める。
 # アクセストークンの期限は 16 秒（moatly は半分の 8 秒を過ぎたら更新する）。
 
 mkdir config
@@ -50,10 +50,10 @@ stdout 'docs \(oauth, access token expires in [0-9]+s\)'
 waitrunning $OAUTH_NET
 capture AGENT_C rt ps --filter name=moatly-agent- --filter network=$OAUTH_NET --format '{{.Names}}'
 # item: （ホスト側）後ろの中継にマウントするのはトークンのフォルダだけで、mcp-oauth はどのコンテナにもマウントしない
-rt inspect -f '{{range .Mounts}}{{.Source}} {{.Destination}} {{end}}' moatly-mcpup-$OAUTH_H
+rt inspect -f '{{range .Mounts}}{{.Source}} {{.Destination}} {{end}}' moatly-svcup-$OAUTH_SVC
 stdout /run/secrets/mcp
 ! stdout mcp-oauth
-rt inspect -f '{{range .Mounts}}{{.Source}} {{.Destination}} {{end}}' moatly-mcp-$OAUTH_H
+rt inspect -f '{{range .Mounts}}{{.Source}} {{.Destination}} {{end}}' moatly-svc-$OAUTH_SVC
 ! stdout mcp-oauth
 ! stdout /run/secrets
 # item: （ホスト側）エージェントのコンテナには、トークンのフォルダも mcp-oauth も無い
@@ -67,9 +67,9 @@ wait bg
 
 # == サインイン済みなら道具を呼べ、期限が切れる前に更新される
 rm $WORK/oauth.log $WORK/cimd.log
-batch add 'サインイン済みなら、エージェントから道具を呼べる（DCR）' ok 'sh /work/mcpcall.sh moatly-mcp-'$OAUTH_H' | grep -q "authorization: present"'
-batch add 'サインイン済みなら、エージェントから道具を呼べる（CIMD）' ok 'sh /work/mcpcall.sh moatly-mcp-'$CIMD_H' | grep -q "authorization: present"'
-batch add '初めのアクセストークンの期限（16 秒）が過ぎても、更新されたトークンで道具を呼べる（DCR・CIMD）' ok 'sleep 20 && sh /work/mcpcall.sh moatly-mcp-'$OAUTH_H' | grep -q "authorization: present" && sh /work/mcpcall.sh moatly-mcp-'$CIMD_H' | grep -q "authorization: present"'
+batch add 'サインイン済みなら、エージェントから道具を呼べる（DCR）' ok 'sh /work/mcpcall.sh moatly-svc-'$OAUTH_SVC' | grep -q "authorization: present"'
+batch add 'サインイン済みなら、エージェントから道具を呼べる（CIMD）' ok 'sh /work/mcpcall.sh moatly-svc-'$CIMD_SVC' | grep -q "authorization: present"'
+batch add '初めのアクセストークンの期限（16 秒）が過ぎても、更新されたトークンで道具を呼べる（DCR・CIMD）' ok 'sleep 20 && sh /work/mcpcall.sh moatly-svc-'$OAUTH_SVC' | grep -q "authorization: present" && sh /work/mcpcall.sh moatly-svc-'$CIMD_SVC' | grep -q "authorization: present"'
 batch add 'エージェントの環境変数にトークンが無い' ok '! env | grep -q '$OAUTH_PREFIX
 batch add 'エージェントのファイルにトークンが無い' ok '! grep -rqs '$OAUTH_PREFIX' / --exclude-dir=proc --exclude-dir=sys'
 batch run

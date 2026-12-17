@@ -1,0 +1,46 @@
+# Records the README break-out demo for real: rootless Podman in the same
+# Fedora VM as the integration tests, running demo/breakout.sh against real
+# containers. A stand-in answers Ollama's version and model endpoints so
+# moatly starts; --shell involves no model, and no agent conversation is
+# recorded. Manual only; the .cast comes back as an artifact.
+name: demo
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  record:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410b181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          ls -l /dev/kvm
+      - name: Install QEMU
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q --no-install-recommends qemu-system-x86 qemu-utils genisoimage
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/moatly-ci
+          key: fedora-cloud-image-${{ hashFiles('scripts/ci-image.sh') }}
+      - name: Download and check the Fedora image
+        id: image
+        run: echo "path=$(scripts/ci-image.sh "$HOME/.cache/moatly-ci")" >> "$GITHUB_OUTPUT"
+      - name: Record the demo in the VM
+        env:
+          IMAGE: ${{ steps.image.outputs.path }}
+          MOATLY_CI_IN_VM_SCRIPT: scripts/demo-in-vm.sh
+          MOATLY_CI_FETCH: demo.cast
+          MOATLY_CI_FETCH_TO: demo.cast
+        run: scripts/ci-vm.sh "$IMAGE"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: demo-cast
+          path: demo.cast

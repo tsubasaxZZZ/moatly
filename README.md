@@ -61,6 +61,26 @@ See [What moatly does not protect against](#what-moatly-does-not-protect-against
 
 moatly assumes that the agent can be driven by instructions hidden in the data it reads (prompt injection), so it treats the agent as untrusted and puts it in a container.
 
+## How this differs from other sandboxes
+
+There are several good tools in this area, and some isolate more strongly than moatly does.
+moatly is narrower: one confidential folder, a local LLM by default, no network at all unless you add a destination, and a relay that checks what the agent asks the LLM to do.
+The table is from each project's official documentation, checked in December 2026. "Not documented" means the official docs do not describe it, not that it is impossible.
+
+| | Network by default | API keys inside the sandbox | Checks on the LLM request itself | Files by default | Where it runs |
+|---|---|---|---|---|---|
+| **moatly** | No route out, no external DNS. Destinations are added one profile at a time | No. Only the relays hold them | Yes: chat and model-list APIs only, the model is replaced with your setting, and requests that would make the LLM fetch from outside (`image_url`, web search, non-function tools) are refused | The current folder only, read-only | This machine, local LLM by default |
+| [Docker Sandboxes](https://docs.docker.com/ai/sandboxes/security/) | Deny-by-default policy through a host proxy; the suggested "Balanced" policy allows AI providers, package managers, code hosts and registries | No. The host proxy injects them | Not documented | The workspace you share, read-write; full control inside the VM | Local microVM or Docker's cloud; `sbx` sign-in |
+| [Anthropic sandbox-runtime](https://github.com/anthropics/sandbox-runtime) | Denied; a domain allowlist opens it | Configured credentials can be masked; unconfigured files and variables follow the read rules | Generic host and path rules and a library callback; no LLM-specific policy documented | Reads allowed everywhere, writes denied, both configurable | This machine, as an OS process sandbox (bubblewrap on Linux, `sandbox-exec` on macOS), no container |
+| [Dev Containers](https://containers.dev/implementors/json_reference/) | Docker's default networking; no built-in egress allowlist documented | Yes, if you pass them in the environment; Git, SSH and GPG credentials are forwarded by default in unsandboxed agent sessions | Not documented | The workspace or repository root, mounted read-write | This machine or a host you connect to |
+| Plain Docker or Podman | On, unless you use `--network none` or an internal network; no built-in domain allowlist | Yes, as environment variables or secret files, if the agent needs them | None; you build it | Image plus the mounts you add; writable unless you say otherwise | This machine |
+| [E2B](https://docs.e2b.dev/network/internet-access) | Internet on by default; can be turned off or limited by IP, CIDR or domain (domain rules also allow `8.8.8.8` unless you change `dnsServers`) | A placeholder is possible with stored Secrets; plain environment variables are readable inside | Header transforms; no LLM body policy documented | Its own cloud filesystem, not your disk | Cloud microVM, so the data leaves this machine |
+| A VM or a second machine | Whatever you configure | Whatever you put there | None, unless you build it | Whatever you copy in | Wherever you put it |
+
+In short: if you want the strongest boundary, a microVM (Docker Sandboxes, E2B) or a separate machine beats a container, and sandbox-runtime is lighter than any container.
+Use moatly when the data must stay on this machine, the agent needs no internet, and you also want the one remaining way out — the LLM — to be checked, because an LLM server that can be asked to fetch a URL, pull a model, or answer as a different model is a way out too.
+MCP servers get the same treatment here: the token stays in the relay, and only the configured path goes through.
+
 ## How it works
 
 ```

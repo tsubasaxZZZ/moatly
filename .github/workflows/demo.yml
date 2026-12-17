@@ -2,10 +2,16 @@
 # Fedora VM as the integration tests, running demo/breakout.sh against real
 # containers. A stand-in answers Ollama's version and model endpoints so
 # moatly starts; --shell involves no model, and no agent conversation is
-# recorded. Manual only; the .cast comes back as an artifact.
+# recorded. Manual, or when the demo itself changes; the .cast comes back
+# as an artifact.
 name: demo
 on:
   workflow_dispatch:
+  pull_request:
+    paths:
+      - "demo/**"
+      - "scripts/demo-in-vm.sh"
+      - ".github/workflows/demo.yml"
 permissions:
   contents: read
 jobs:

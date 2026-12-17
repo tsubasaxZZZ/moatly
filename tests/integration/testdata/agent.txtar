@@ -63,6 +63,21 @@ batch run
 # （束の中ではサブシェルの子になり PID 1 にならないので 1 つで）
 exec moatly --shell -c 'timeout 3 true'
 
+# item: --shell はモデルが無くても起動する（シェルは LLM を使わない。足りないものは警告に出る）
+env MOATLY_LLM_MODEL=moatly-no-such-model:1b
+exec moatly --shell -c true
+stderr 'moatly-no-such-model:1b is not in Ollama'
+stderr 'moatly starts the shell anyway'
+! exec moatly
+stderr 'moatly did not start'
+# item: --shell は LLM に届かなくても起動する
+env MOATLY_LLM_MODEL=
+env MOATLY_LLM_URL=http://127.0.0.1:9
+exec moatly --shell -c true
+stderr 'moatly starts the shell anyway'
+stderr 'cannot reach http://127.0.0.1:9'
+env MOATLY_LLM_URL=
+
 -- config/config.yaml --
 -- src/omc.yaml --
 # アーカイブの中のバイナリ（bin）と、ツールが書く場所（state）を確かめるプロファイル。

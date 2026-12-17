@@ -212,7 +212,7 @@ moatly mcp remove docs         # remove an MCP server and its saved token or sig
 Flags go before the agent name. Everything after the agent name is passed to the agent.
 `-c` works only with `--shell`. To open the shell with another agent's settings and history, put the agent name last: `moatly --shell -c 'ls ~/.config' my-agent`.
 
-Before it starts, `moatly` (and `moatly --shell`) runs the `runtime`, `machine`, `llm`, `model` and `api key` checks of `moatly doctor`. If one fails, it prints that check with its fix and does not start (exit code 1):
+Before it starts, `moatly` runs the `runtime`, `machine`, `llm`, `model` and `api key` checks of `moatly doctor`. If one fails, it prints that check with its fix and does not start (exit code 1):
 
 ```
 $ moatly
@@ -220,6 +220,8 @@ $ moatly
               fix: ollama pull qwen3-coder:30b  (large download; ask the user first)
 moatly did not start. Run "moatly doctor" for the full check.
 ```
+
+`moatly --shell` runs the same checks, but the shell does not use the LLM: it stops only when `runtime` or `machine` fails, and prints the other failures as a warning and starts. So you can try the sandbox without an LLM or a model.
 
 The conversation history is kept per folder in `~/.local/share/moatly/sessions/<folder name>-<id>/`, so running moatly again in the same folder continues where you left off.
 

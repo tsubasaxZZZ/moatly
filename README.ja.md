@@ -208,7 +208,7 @@ moatly mcp remove docs         # MCP サーバーと、保存したトークン�
 フラグはエージェント名より前に書きます。エージェント名より後ろに書いたものは、すべてエージェントに渡されます。
 `-c` は `--shell` と一緒にしか使えません。別のエージェントの設定と履歴でシェルを開くには、エージェント名を最後に書きます（`moatly --shell -c 'ls ~/.config' my-agent`）。
 
-`moatly` と `moatly --shell` は、起動する前に `moatly doctor` のうち `runtime`・`machine`・`llm`・`model`・`api key` のチェックを実行します。失敗したチェックがあれば、その内容と対処方法（fix）を表示し、起動せずに終了します（終了コード 1）。
+`moatly` は、起動する前に `moatly doctor` のうち `runtime`・`machine`・`llm`・`model`・`api key` のチェックを実行します。失敗したチェックがあれば、その内容と対処方法（fix）を表示し、起動せずに終了します（終了コード 1）。
 
 ```
 $ moatly
@@ -216,6 +216,8 @@ $ moatly
               fix: ollama pull qwen3-coder:30b  (large download; ask the user first)
 moatly did not start. Run "moatly doctor" for the full check.
 ```
+
+`moatly --shell` も同じチェックを実行しますが、シェルは LLM を使わないので、止まるのは `runtime` か `machine` が失敗したときだけです。ほかの失敗は警告として表示して起動します。LLM やモデルが無くてもサンドボックスを試せます。
 
 会話履歴はディレクトリごとに `~/.local/share/moatly/sessions/<ディレクトリ名>-<id>/` に保存されます。同じディレクトリで再び起動すると、前回の続きから会話できます。
 

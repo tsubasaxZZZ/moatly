@@ -46,7 +46,7 @@ type Host struct {
 	Stderr   io.Writer
 	TTY      bool
 	// Preflight は、起動の前の確かめ（doctor と同じ判定）。問題があれば、それを書いてエラーを返す。nil なら確かめない
-	Preflight func() error
+	Preflight func(shell bool) error
 	// Now は今の時刻（イメージを最後に使った日の記録と片付けに使う）。nil なら time.Now
 	Now func() time.Time
 	// HTTP は、MCP の OAuth のトークンを更新するのに使う（nil なら http.DefaultClient）
@@ -66,7 +66,7 @@ func (h Host) now() time.Time {
 func Run(opts Options, h Host) error {
 	// 何かを作る前に確かめる（止まったときに何も残さない）
 	if h.Preflight != nil {
-		if err := h.Preflight(); err != nil {
+		if err := h.Preflight(opts.Shell); err != nil {
 			return err
 		}
 	}
@@ -156,7 +156,19 @@ func Run(opts Options, h Host) error {
 	if err != nil {
 		return err
 	}
-	relay, err := RelayFor(r.LLM, llmTLS, found.Runtime.HostName(), h.IsOllama)
+	isOllama := h.IsOllama
+	if opts.Shell {
+		// シェルは LLM を使わないので、LLM に届かなくても止めない（中継は openai とみなして作る）
+		isOllama = func(baseURL string, t LLMTLS) (bool, error) {
+			ok, err := h.IsOllama(baseURL, t)
+			if err != nil {
+				fmt.Fprintf(h.Stderr, "moatly: cannot reach %s: %v (the shell does not use the LLM, so moatly starts it anyway)\n", baseURL, err)
+				return false, nil
+			}
+			return ok, nil
+		}
+	}
+	relay, err := RelayFor(r.LLM, llmTLS, found.Runtime.HostName(), isOllama)
 	if err != nil {
 		return err
 	}

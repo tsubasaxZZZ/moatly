@@ -84,9 +84,15 @@ echo "ci-vm: the VM is up"
 # リポジトリを送る（.git と bin は送らない）
 tar -C "$ROOT" --exclude=./.git --exclude=./bin -cf - . | $SSH 'mkdir -p moatly && tar -C moatly -xf -' \
   || die "could not copy the repository"
-$SSH 'moatly/scripts/ci-in-vm.sh'
+IN_VM="${MOATLY_CI_IN_VM_SCRIPT:-scripts/ci-in-vm.sh}"
+$SSH "moatly/$IN_VM"
 rc=$?
-echo "ci-vm: scripts/ci-in-vm.sh exited with $rc"
+echo "ci-vm: $IN_VM exited with $rc"
+# MOATLY_CI_FETCH（VM の中のパス）があれば、電源を切る前に MOATLY_CI_FETCH_TO へ持ち帰る
+if [ -n "${MOATLY_CI_FETCH:-}" ]; then
+  $SSH "cat $MOATLY_CI_FETCH" > "${MOATLY_CI_FETCH_TO:-./$(basename "$MOATLY_CI_FETCH")}" \
+    && echo "ci-vm: fetched $MOATLY_CI_FETCH" || echo "ci-vm: could not fetch $MOATLY_CI_FETCH" >&2
+fi
 echo "ci-vm: the VM disk grew to $(du -h "$WORK/disk.qcow2" | cut -f1) (in $TMPBASE)"
 $SSH 'sudo systemctl poweroff' >/dev/null 2>&1
 for _ in $(seq 1 30); do kill -0 "$QEMU_PID" 2>/dev/null || break; sleep 1; done

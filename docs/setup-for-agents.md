@@ -143,7 +143,7 @@ If it is missing, use the first way that works:
 | Homebrew (macOS) | `brew install tsubasaxZZZ/tap/moatly` | Yes (installs a package) |
 | From source (needs Go and `make`) | `git clone https://github.com/tsubasaxZZZ/moatly && cd moatly && make` → `bin/moatly` | Yes (downloads and builds a program) |
 
-- The install script and Homebrew work only after the first release. If the script fails to download (for example, HTTP 404) or Homebrew cannot find the formula, build from source.
+- If the install script fails to download (for example, HTTP 404) or Homebrew cannot find the cask, build from source.
 - The install script does not use `sudo`. It checks the download against `checksums.txt` (SHA256) and puts `moatly` in `~/.local/bin`. If that folder is not on `PATH`, it prints the line to add. Adding it to a shell startup file is the person's choice; until then, call `~/.local/bin/moatly` by its full path.
 - When built from source, use the full path to `bin/moatly` in the following steps, or ask the person whether to copy it onto their `PATH`.
 

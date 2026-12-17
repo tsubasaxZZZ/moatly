@@ -11,12 +11,43 @@ English | [日本語](README.ja.md)
 
 **moatly runs an AI agent in a container with no route out: the only ways out are the LLM and the destinations you allow.**
 
-Setting it up with an AI agent? Give it this repository's URL and point it at [docs/setup-for-agents.md](docs/setup-for-agents.md).
-With Claude Code, add the setup skill and ask it to "install moatly" (works once the repository is public and the first release is out):
-`/plugin marketplace add tsubasaxZZZ/moatly`, then `/plugin install moatly@moatly`.
-
 You want an AI agent to look into confidential data: logs, support bundles, customer files.
 But the data must not leave your machine, and the agent must not damage your machine.
+
+An agent that can read private data, follow instructions hidden in that data (prompt injection), and send data out can be made to leak the data.
+moatly removes the third part: the agent's network has no route out and no external DNS, so there is nowhere to send anything except the LLM and the destinations you allow.
+The API keys are not in the agent's container either; only the relays outside it hold them.
+
+## Quick start
+
+You need Podman 6.0 or later (or Docker Desktop on macOS) and an LLM such as Ollama; see [Install](#install) for the details and for Linux.
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/tsubasaxZZZ/moatly/main/install.sh | sh
+cd ~/cases/1234    # the folder you want the agent to look at
+moatly             # goose, this folder read-only, your local LLM, nothing else
+```
+
+The first run builds the container images, which needs the internet; the agent itself does not get it.
+The default model is `qwen3-coder:30b`, which is a large download; `moatly doctor` tells you what is missing before you start, and `llm.model` in the settings points moatly at a model you already have.
+
+### Try to break out
+
+Do not take the claim above on trust. Open a shell inside and try:
+
+```sh
+moatly --shell -c 'curl -sSf --max-time 5 https://example.com'   # no route out, no external DNS
+moatly --shell -c 'curl -sSf --max-time 5 https://1.1.1.1'       # direct IP addresses do not work either
+moatly --shell -c 'touch /work/x'                                 # the folder is read-only
+moatly --shell -c 'curl -s -o /dev/null -w "%{http_code}\n" -X POST http://moatly-llm:11434/api/pull'   # 403: the relay lets through chat only
+```
+
+The full list of what is reachable and what is not is in [What the agent can and cannot reach](#what-the-agent-can-and-cannot-reach), and the integration tests check these boundaries against real containers.
+If you find a way out that is not listed there, please open an issue.
+
+Setting it up with an AI agent? Give it this repository's URL and point it at [docs/setup-for-agents.md](docs/setup-for-agents.md).
+With Claude Code, add the setup skill and ask it to "install moatly":
+`/plugin marketplace add tsubasaxZZZ/moatly`, then `/plugin install moatly@moatly`.
 
 moatly runs the agent (goose by default) in a container. The container talks to your local LLM and to nothing else, unless you allow it.
 It limits the agent in both directions:
@@ -105,8 +136,6 @@ moatly creates the networks and the relay containers when an agent starts, and r
 | `/tmp` | ✅ writable |
 
 ## Install
-
-> These two ways work after the first release; until then, [build from source](#build-from-source).
 
 With the install script (macOS and Linux, arm64 and amd64):
 
@@ -608,7 +637,7 @@ moatly itself decides the sandbox: networks, permissions and mounts. Agent defin
 | Docker Desktop on macOS | Supported. Needs Docker Engine 28 or later (`moatly doctor` and every start stop on an older engine). moatly creates each `moatly-internal-<hash>` with the gateway mode `isolated`, so, unlike the Podman machine above, the agent cannot reach services in the Docker Desktop VM |
 | Podman on Linux | Supported with rootless Podman 6.0 or later. moatly relabels the mounted folders for SELinux and maps your user to the agent's user (see [Linux (Fedora)](#linux-fedora)). Rootful Podman is not tested, so it is not supported |
 | Docker on Linux | Not supported. The relay could reach an LLM on the host's `127.0.0.1` only with the host's whole network (`--network host`), which widens the sandbox (see [Linux (Fedora)](#linux-fedora)). moatly does not stop you from using it, but then the relay cannot reach an LLM that listens only on `127.0.0.1`, and with SELinux enabled the agent may not be able to read the work folder, because Docker mounts are not relabeled |
-| Apple container | Not supported in the first release. The sandbox can be built, but its rules live inside the same kernel as the agent and there is no seccomp, so it is weaker than Podman or Docker. See [docs/design.md](docs/design.md#runtimes) |
+| Apple container | Not supported. The sandbox can be built, but its rules live inside the same kernel as the agent and there is no seccomp, so it is weaker than Podman or Docker. See [docs/design.md](docs/design.md#runtimes) |
 | Data sent to an allowed destination | Not inspected. Once you allow a destination with a profile, or a remote LLM with `remote_approved`, the agent can send it anything it can read |
 | Agent image | Builds on amd64 (x86_64) and arm64 (such as Apple silicon Macs). It picks the goose binary, and the `tools` of the profiles, for the architecture it builds for, and stops on any other architecture. An amd64 image run under emulation (`--platform linux/amd64` on an Apple silicon Mac) can be built, but some tools crash in it, such as omc |
 | Tools from profiles | Downloaded while building, outside the sandbox, and checked against the SHA256 you wrote. `packages` and `containerfile` are not pinned the same way: they get whatever the Fedora mirrors or your Containerfile give at build time. A `containerfile` runs any command you write during the build, with network access |

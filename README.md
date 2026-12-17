@@ -18,6 +18,11 @@ An agent that can read private data, follow instructions hidden in that data (pr
 moatly removes the third part: the agent's network has no route out and no external DNS, so there is nowhere to send anything except the LLM and the destinations you allow.
 The API keys are not in the agent's container either; only the relays outside it hold them.
 
+![A log with a prompt injection, then the container from the inside: the proxy refuses the attacker's URL, a direct connection has no route, there are no keys, the folder is read-only, and the LLM relay refuses /api/pull](demo/demo.gif)
+
+Recorded in CI against real containers (rootless Podman in a Fedora VM, SELinux enforcing); see [demo/](demo/README.md).
+A stand-in answers Ollama's version and model endpoints so moatly starts — `--shell` involves no model, and no agent conversation is shown or implied.
+
 ## Quick start
 
 You need Podman 6.0 or later (or Docker Desktop on macOS) and an LLM such as Ollama; see [Install](#install) for the details and for Linux.

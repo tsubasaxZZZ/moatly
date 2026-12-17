@@ -21,9 +21,12 @@ BG, FG, DIM = (13, 17, 23), (230, 237, 243), (139, 148, 158)
 
 def frame(text):
     img = Image.new("RGB", (W, H), BG); d = ImageDraw.Draw(img)
-    ls = text.split("\n")[-rows:]
-    for i, l in enumerate(ls):
-        d.text((pad, pad + i * ch), l[:cols], font=font, fill=DIM if l.startswith("#") else FG)
+    ls = []
+    for l in text.split("\n"):
+        # Wrap like the terminal does, instead of cutting long lines off.
+        ls += [l[i:i + cols] for i in range(0, max(len(l), 1), cols)]
+    for i, l in enumerate(ls[-rows:]):
+        d.text((pad, pad + i * ch), l, font=font, fill=DIM if l.startswith("#") else FG)
     return img
 
 frames, durations, text, prev = [], [], "", 0.0

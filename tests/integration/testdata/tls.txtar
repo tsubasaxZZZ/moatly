@@ -21,8 +21,9 @@ cd work
 
 # == 設定なし
 cp $WORK/src/plain.yaml $WORK/config/config.yaml
-# item: 証明書の設定が無ければ、自己署名の LLM では起動しない（起動の前の確かめが証明書を断る）
-! exec moatly --shell -c true
+# item: 証明書の設定が無ければ、自己署名の LLM ではエージェントを起動しない（起動の前の確かめが証明書を断る）
+# （--shell は LLM を使わないので、警告を出して起動する）
+! exec moatly
 stderr 'x509|certificate'
 ! cexists moatly-llm-$PLAIN moatly-llmup-$PLAIN
 # Go は Linux でだけ SSL_CERT_FILE を読む（macOS はキーチェーン）。ホストだけがその CA を信頼している場面を作る

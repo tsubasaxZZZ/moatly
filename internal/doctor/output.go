@@ -82,3 +82,13 @@ func writeCheck(w io.Writer, c Check) {
 		fmt.Fprintf(w, "              fix: %s%s\n", c.Fix, aside(c))
 	}
 }
+
+// WriteShellWarnings は、moatly --shell で止めなかった問題（✗ の項目）を書き、それでもシェルを起動する 1 行を足す。
+func WriteShellWarnings(w io.Writer, r Report) {
+	for _, c := range r.Checks {
+		if c.Status == Fail {
+			writeCheck(w, c)
+		}
+	}
+	fmt.Fprintln(w, "moatly starts the shell anyway: the shell does not use the LLM. Fix these before you run the agent.")
+}

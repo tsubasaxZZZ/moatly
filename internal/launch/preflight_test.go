@@ -16,7 +16,7 @@ func TestRun_起動の前の確かめが失敗したらランタイムに命令�
 	h := newTestHost(t)
 	called := 0
 	host := h.host()
-	host.Preflight = func() error { called++; return errNotStarted }
+	host.Preflight = func(bool) error { called++; return errNotStarted }
 	err := Run(Options{}, host)
 	if !errors.Is(err, errNotStarted) {
 		t.Errorf("Run = %v, want %v", err, errNotStarted)

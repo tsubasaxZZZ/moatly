@@ -88,10 +88,15 @@ func run(o launch.Options) error {
 		Stderr:   os.Stderr,
 		HTTP:     oauthHTTP,
 		TTY:      cli.IsTerminal(os.Stdin) && cli.IsTerminal(os.Stdout),
-		// 起動の前に doctor と同じ判定を流し、問題があれば起動しない
-		Preflight: func() error {
+		// 起動の前に doctor と同じ判定を流し、問題があれば起動しない。
+		// --shell は LLM を使わないので、runtime・machine に問題が無ければ、ほかの問題は知らせるだけで起動する
+		Preflight: func(shell bool) error {
 			r := doctor.Preflight(doctorHost(home))
 			if r.OK() {
+				return nil
+			}
+			if shell && r.ShellOK() {
+				doctor.WriteShellWarnings(os.Stderr, r)
 				return nil
 			}
 			doctor.WriteNotStarted(os.Stderr, r)

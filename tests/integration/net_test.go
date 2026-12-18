@@ -223,7 +223,8 @@ func testNet(t *testing.T) {
 	})
 
 	n.sec(t, "起動の前の確かめ: LLM に無いモデルなら、何も作らずに止まる（終了コード 1）", func(t *testing.T) {
-		for _, form := range [][]string{{"--shell", "-c", "true"}, nil} {
+		// --shell はモデルが無くても起動する（LLM を使わない。agent.txtar で確かめる）ので、エージェントの起動だけ
+		for _, form := range [][]string{nil} {
 			out, err := n.moatly([]string{"MOATLY_LLM_MODEL=nosuch-model:1b"}, form...)
 			code := 0
 			if ee, ok := err.(*exec.ExitError); ok {

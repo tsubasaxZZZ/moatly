@@ -7,3 +7,14 @@ func Preflight(h Host) Report {
 	s.checkConfig()
 	return Report{Checks: []Check{s.checkRuntime(), s.checkMachine(), s.checkLLM(), s.checkModel(), s.checkAPIKey()}}
 }
+
+// ShellOK は、moatly --shell を起動してよいか。シェルは LLM を使わないので、runtime と machine だけを見る
+// （llm・model・api_key の問題は WriteShellWarnings で知らせるだけ）。
+func (r Report) ShellOK() bool {
+	for _, c := range r.Checks {
+		if (c.ID == "runtime" || c.ID == "machine") && c.Status == Fail {
+			return false
+		}
+	}
+	return true
+}

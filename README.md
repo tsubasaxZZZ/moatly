@@ -381,6 +381,28 @@ moatly -p docs
 
 **Fields that widen the sandbox or change whom it trusts (`profiles`, `workdir`, `llm.remote_approved`, `llm.ca_file`, `llm.insecure_skip_verify`) can be changed only in the settings file**, not with environment variables.
 
+### Thinking effort of reasoning models
+
+Some local models think before they answer, and how long they think is set per request. Muse Glimmer 1.5 (`muse-glimmer-1.5` in Ollama) thinks at its highest level, `xhigh`, unless the request asks for less. Most of its time then goes to thinking: in our tests, `low` finished checklist reviews and troubleshooting of `oc adm inspect` output in a third to a tenth of the time, with about the same results.
+
+To set the level, add an agent definition next to the built-in goose (see [Adding an agent](#adding-an-agent)). The folder is `agents/` next to your `config.yaml` (`moatly config` shows it); create it if it is not there. Copy the built-in [goose definition](internal/agent/builtin/goose.yaml) as `goose-low.yaml`, and its [config template](internal/agent/builtin/goose-config.yaml.tmpl) unchanged; a definition reads its template from its own folder only. In `goose-low.yaml`, change `name` and add `GOOSE_THINKING_EFFORT` to `env:`:
+
+```yaml
+# ~/.config/moatly/agents/goose-low.yaml (the rest as in the built-in file)
+name: goose-low
+env:
+  GOOSE_THINKING_EFFORT: low      # off | low | medium | high | max
+```
+
+```sh
+MOATLY_LLM_URL=http://localhost:11434/v1 MOATLY_LLM_MODEL=muse-glimmer-1.5 moatly goose-low
+```
+
+moatly picks a definition by its file name: `moatly goose-low` reads `goose-low.yaml`. Plain `moatly` (and `moatly goose`) still runs the built-in goose, so the setting does not reach other LLMs you use. If you name the file `goose.yaml` instead, it replaces the built-in goose for every LLM.
+
+goose then sends `reasoning_effort` with every request, and Ollama passes it to the model. To see which levels a model has and its default, ask Ollama: `curl -s localhost:11434/api/show -d '{"model":"muse-glimmer-1.5"}'` (the `thinking` field).
+With llama-server, you can instead set the default for the whole server: `--chat-template-kwargs '{"reasoning_effort":"low"}'`.
+
 ### LLM outside this machine
 
 If `llm.url` is not `localhost`, `127.0.0.1` or `::1`, your data is sent to that server.

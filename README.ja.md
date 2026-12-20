@@ -385,13 +385,20 @@ moatly -p docs
 
 ローカルのモデルの中には、答える前に考える（思考する）ものがあり、どれだけ考えるかはリクエストごとに指定します。Muse Glimmer 1.5（Ollama の `muse-glimmer-1.5`）は、リクエストで指定しない限り、いちばん強い `xhigh` で考えます。このとき、かかる時間のほとんどは思考に使われます。私たちの試験では、`low` にすると、チェックリストによるレビューや `oc adm inspect` の出力の調査が 1/3〜1/10 の時間で終わり、結果はほぼ同じでした。
 
-goose で強さを指定するには、組み込みの [goose の定義](internal/agent/builtin/goose.yaml)と[設定のテンプレート](internal/agent/builtin/goose-config.yaml.tmpl)を `~/.config/moatly/agents/` にコピーし、`env:` に `GOOSE_THINKING_EFFORT` を足します。
+強さを指定するには、組み込みの goose とは別に、エージェントの定義を1つ足します（[エージェントの追加](#エージェントの追加)を参照）。置き場所は `config.yaml` と同じフォルダの `agents/` です（`moatly config` で確かめられます）。無ければ作ります。組み込みの [goose の定義](internal/agent/builtin/goose.yaml)を `goose-low.yaml` という名前で、[設定のテンプレート](internal/agent/builtin/goose-config.yaml.tmpl)はそのままの名前でコピーします。定義はテンプレートを自分と同じフォルダからしか読みません。`goose-low.yaml` では、`name` を変え、`env:` に `GOOSE_THINKING_EFFORT` を足します。
 
 ```yaml
-# ~/.config/moatly/agents/goose.yaml（ほかは組み込みのファイルのまま）
+# ~/.config/moatly/agents/goose-low.yaml（ほかは組み込みのファイルのまま）
+name: goose-low
 env:
   GOOSE_THINKING_EFFORT: low      # off | low | medium | high | max
 ```
+
+```sh
+MOATLY_LLM_URL=http://localhost:11434/v1 MOATLY_LLM_MODEL=muse-glimmer-1.5 moatly goose-low
+```
+
+moatly は定義をファイル名で選びます。`moatly goose-low` は `goose-low.yaml` を読みます。`moatly`（や `moatly goose`）は組み込みの goose のままなので、ほかの LLM を使うときには、この設定は効きません。ファイル名を `goose.yaml` にすると、組み込みの goose を置き換え、どの LLM を使うときにも効きます。
 
 goose はリクエストのたびに `reasoning_effort` を送り、Ollama がそれをモデルに渡します。モデルが持つ段階と既定値は、Ollama に `curl -s localhost:11434/api/show -d '{"model":"muse-glimmer-1.5"}'` で問い合わせると分かります（`thinking` の欄）。
 llama-server を使う場合は、代わりにサーバー全体の既定値を `--chat-template-kwargs '{"reasoning_effort":"low"}'` で指定できます。

@@ -381,6 +381,21 @@ moatly -p docs
 
 **サンドボックスの制限を緩めるフィールドと、信頼する相手を変えるフィールド（`profiles`、`workdir`、`llm.remote_approved`、`llm.ca_file`、`llm.insecure_skip_verify`）は、設定ファイルでしか変更できません。** 環境変数では変更できません。
 
+### 推論するモデルの思考の強さ
+
+ローカルのモデルの中には、答える前に考える（思考する）ものがあり、どれだけ考えるかはリクエストごとに指定します。Muse Glimmer 1.5（Ollama の `muse-glimmer-1.5`）は、リクエストで指定しない限り、いちばん強い `xhigh` で考えます。このとき、かかる時間のほとんどは思考に使われます。私たちの試験では、`low` にすると、チェックリストによるレビューや `oc adm inspect` の出力の調査が 1/3〜1/10 の時間で終わり、結果はほぼ同じでした。
+
+goose で強さを指定するには、組み込みの [goose の定義](internal/agent/builtin/goose.yaml)と[設定のテンプレート](internal/agent/builtin/goose-config.yaml.tmpl)を `~/.config/moatly/agents/` にコピーし、`env:` に `GOOSE_THINKING_EFFORT` を足します。
+
+```yaml
+# ~/.config/moatly/agents/goose.yaml（ほかは組み込みのファイルのまま）
+env:
+  GOOSE_THINKING_EFFORT: low      # off | low | medium | high | max
+```
+
+goose はリクエストのたびに `reasoning_effort` を送り、Ollama がそれをモデルに渡します。モデルが持つ段階と既定値は、Ollama に `curl -s localhost:11434/api/show -d '{"model":"muse-glimmer-1.5"}'` で問い合わせると分かります（`thinking` の欄）。
+llama-server を使う場合は、代わりにサーバー全体の既定値を `--chat-template-kwargs '{"reasoning_effort":"low"}'` で指定できます。
+
 ### このマシンの外にある LLM
 
 `llm.url` のホストが `localhost`、`127.0.0.1`、`::1` のいずれでもない場合、データはそのサーバーに送信されます。
